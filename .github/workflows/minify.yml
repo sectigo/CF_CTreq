@@ -29,6 +29,8 @@ jobs:
     permissions:
       # Pushes the regenerated snippet.
       contents: write
+      # Opens a pull request for it on the default branch, which can't be pushed to directly.
+      pull-requests: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -44,6 +46,8 @@ jobs:
       - name: Commit regenerated snippet
         env:
           BRANCH: ${{ github.ref_name }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           git add dist/
           if git diff --cached --quiet; then
@@ -52,4 +56,16 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git commit -m "Regenerate minified snippet" -m "Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>"
-          git push origin "HEAD:$BRANCH"
+          if [ "$BRANCH" != "$DEFAULT_BRANCH" ]; then
+            git push origin "HEAD:$BRANCH"
+            exit 0
+          fi
+          # The default branch requires changes to be made through a pull request.  Each run
+          # replaces the PR branch's commit with one rebuilt from the current default branch.
+          PR_BRANCH="minify/$BRANCH"
+          git push --force origin "HEAD:refs/heads/$PR_BRANCH"
+          if [ -z "$(gh pr list --head "$PR_BRANCH" --base "$BRANCH" --state open --json number --jq '.[].number')" ]; then
+            gh pr create --head "$PR_BRANCH" --base "$BRANCH" \
+              --title "Regenerate minified snippet" \
+              --body "The minification workflow regenerated the snippets in \`dist/\`, e.g. because the lists of accepted roots have changed. Merge this, then redeploy the affected zones' snippets."
+          fi
