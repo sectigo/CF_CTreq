@@ -43,7 +43,7 @@ jobs:
       - run: npm run build
       - run: npm test
       - run: npm run test:minified
-      - name: Commit regenerated snippet
+      - name: Push regenerated snippet, or open a PR for it on the default branch
         env:
           BRANCH: ${{ github.ref_name }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
