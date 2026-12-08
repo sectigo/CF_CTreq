@@ -10,15 +10,18 @@
 // Environment variables:
 //   CTREQ_DIFF_COUNT   number of requests to generate (default 10000)
 //   CTREQ_DIFF_SEED    seed for the generator (default 1)
-//   CTREQ_DIFF_SUNLIGHT, CTREQ_DIFF_TRILLIAN
-//                      certificate-transparency-go versions to use for the Sunlight and
-//                      Trillian models (default: those in versions.json)
+//   CTREQ_DIFF_SUNLIGHT, CTREQ_DIFF_TESSERACT
+//                      versions of filippo.io/sunlight (whose chain package both origins
+//                      use) for the Sunlight and TesseraCT models
+//   CTREQ_DIFF_TRILLIAN
+//                      certificate-transparency-go version for the Trillian model
+//                      (each by default as in versions.json)
 //   CTREQ_DIFF_SNIPPET path of the snippet to test (default: src/cf_ctreq.js)
 //   CTREQ_REPLAY_ENTRIES, CTREQ_REPLAY_LOGS
 //                      with --replay, the entries per log and the logs (see replay.mjs)
 import { spawnSync } from "node:child_process";
 import assert from "node:assert/strict";
-import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { generate } from "./generate.mjs";
@@ -28,9 +31,12 @@ const here = new URL(".", import.meta.url).pathname;
 const SOURCE = readFileSync(process.env.CTREQ_DIFF_SNIPPET || new URL("../../src/cf_ctreq.js", import.meta.url), "utf8");
 const CONFIG_ENVIRONMENT = /((?:^|[{,])\s*environment:\s*)"[a-z]*"/m;
 assert.match(SOURCE, CONFIG_ENVIRONMENT, "the snippet must set CONFIG.environment to a string literal");
-const versions = JSON.parse(readFileSync(join(here, "versions.json"), "utf8"))["certificate-transparency-go"];
-const sunlightVersion = process.env.CTREQ_DIFF_SUNLIGHT || versions.sunlight;
-const trillianVersion = process.env.CTREQ_DIFF_TRILLIAN || versions.trillian;
+const versions = JSON.parse(readFileSync(join(here, "versions.json"), "utf8"));
+const chainVersions = {
+  sunlight: process.env.CTREQ_DIFF_SUNLIGHT || versions["filippo.io/sunlight"].sunlight,
+  tesseract: process.env.CTREQ_DIFF_TESSERACT || versions["filippo.io/sunlight"].tesseract,
+};
+const trillianVersion = process.env.CTREQ_DIFF_TRILLIAN || versions["certificate-transparency-go"].trillian;
 const count = Number(process.env.CTREQ_DIFF_COUNT || 10000);
 const seed = Number(process.env.CTREQ_DIFF_SEED || 1);
 const replaying = process.argv.includes("--replay");
@@ -51,9 +57,11 @@ const loadSnippet = async (environment) => {
   return (await import("data:text/javascript;base64," + Buffer.from(source).toString("base64"))).default;
 };
 
-// Runs the origin models in a copy of the Go module that requires the given version of
-// certificate-transparency-go, returning verdicts[id][model][endpoint].
-function runModels(version, models, corpusFile, verdicts) {
+// Runs the origin models in a copy of the Go module, with a copy of the chain package of
+// the given version of filippo.io/sunlight (whose signature checks accept anything, as
+// the models don't verify signatures; see origins/chain/model.go), and the given version
+// of certificate-transparency-go, returning verdicts[id][model][endpoint].
+function runModels(chainVersion, ctgoVersion, models, corpusFile, verdicts) {
   const dir = mkdtempSync(join(tmpdir(), "ctreq-origins-"));
   try {
     cpSync(join(here, "origins"), dir, { recursive: true });
@@ -64,7 +72,25 @@ function runModels(version, models, corpusFile, verdicts) {
       }
       return result.stdout;
     };
-    go("get", `github.com/google/certificate-transparency-go@${version}`);
+    const sunlight = JSON.parse(go("mod", "download", "-json", `filippo.io/sunlight@${chainVersion}`));
+    for (const file of readdirSync(join(sunlight.Dir, "chain"))) {
+      if (file.endsWith(".go") && !file.endsWith("_test.go")) {
+        let source = readFileSync(join(sunlight.Dir, "chain", file), "utf8");
+        if (file === "signature.go") {
+          const verify = "func checkSignature(c *certificate, key crypto.PublicKey) *Error {";
+          assert.equal(source.split(verify).length, 2, `filippo.io/sunlight@${chainVersion}'s chain/signature.go no longer has ${verify}`);
+          source = source.replace(verify, `${verify}\n\treturn nil\n}\n\nfunc verifySignature(c *certificate, key crypto.PublicKey) *Error {`);
+        }
+        writeFileSync(join(dir, "chain", file), source);
+      }
+    }
+    // The copy needs at least the Go version that filippo.io/sunlight needs.
+    const goVersion = (file) => readFileSync(file, "utf8").match(/^go (\S+)/m)?.[1].split(".").map(Number) ?? [];
+    const needed = goVersion(sunlight.GoMod);
+    const current = goVersion(join(dir, "go.mod"));
+    const newer = needed.findIndex((n, i) => n !== (current[i] ?? 0));
+    if (newer >= 0 && needed[newer] > (current[newer] ?? 0)) go("mod", "edit", `-go=${needed.join(".")}`);
+    go("get", `github.com/google/certificate-transparency-go@${ctgoVersion}`);
     go("mod", "tidy");
     for (const line of go("run", ".", `-models=${models.join(",")}`).trim().split("\n")) {
       const [id, model, ...outcomes] = line.split("\t");
@@ -89,14 +115,13 @@ if (replaying) {
 const work = mkdtempSync(join(tmpdir(), "ctreq-differential-"));
 const corpusFile = join(work, "corpus.jsonl");
 writeFileSync(corpusFile, corpus.map((item) => JSON.stringify(item)).join("\n") + "\n");
-console.log(`Origin models: TesseraCT (Go ${spawnSync("go", ["env", "GOVERSION"], { cwd: join(here, "origins"), encoding: "utf8" }).stdout.trim()} crypto/x509), Sunlight (certificate-transparency-go ${sunlightVersion}), Trillian (certificate-transparency-go ${trillianVersion}).`);
+console.log(`Origin models: Sunlight (filippo.io/sunlight/chain ${chainVersions.sunlight}), TesseraCT (filippo.io/sunlight/chain ${chainVersions.tesseract}), Trillian (certificate-transparency-go ${trillianVersion}).`);
 
+// One run for each version of the chain package; the first also runs the Trillian model.
 const verdicts = {};
-if (sunlightVersion === trillianVersion) {
-  runModels(sunlightVersion, ["tesseract", "sunlight", "trillian"], corpusFile, verdicts);
-} else {
-  runModels(sunlightVersion, ["tesseract", "sunlight"], corpusFile, verdicts);
-  runModels(trillianVersion, ["trillian"], corpusFile, verdicts);
+const byChainVersion = Object.groupBy(Object.keys(chainVersions), (model) => chainVersions[model]);
+for (const [i, [chainVersion, models]] of Object.entries(byChainVersion).entries()) {
+  runModels(chainVersion, trillianVersion, i === 0 ? [...models, "trillian"] : models, corpusFile, verdicts);
 }
 
 // The snippet's outcomes: its rejection reason, or "forwarded". Requests are for a log that
