@@ -3,42 +3,46 @@
     {
       "repository": "transparency-dev/tesseract",
       "branch": "main",
-      "reviewed": "a8dce48054e9a8b54957d03f743d9cf6a10dce2e",
+      "reviewed": "56c36a8d78e485e5531d946629642bb3b002e9a0",
       "files": {
-        "internal/ct/handlers.go": "d71c082bf34f694e2ff69aa58a95e125f3984782",
-        "internal/ct/chain_validation.go": "f8ba27c6256bb0d45024bb2b43594b8c06413517",
-        "internal/x509util/ct.go": "7c5c68d5a5eb886e49f1988629c853ab4a0af321",
-        "internal/lax509/verify.go": "aecb3e13df4b1aa7584d70e1e41777b09977834e",
-        "internal/lax509/cert_pool.go": "304e50ab334353dd7b475c611d19fc1c00aeac7b",
+        "internal/ct/handlers.go": "bc14bfad61ca9af9f37f4e74e3c50cc1c635de04",
+        "internal/ct/chain_validation.go": "a5d58eebc3962dfba3ac272555b39356f274581f",
+        "internal/x509util/ct.go": "edfac0c9efcdc48b24a637c4d58c682435a9b5a6",
         "internal/types/rfc6962/rfc6962.go": "dfa58f701d578bf8587b2cfd1d8e316a1794e986",
-        "ctlog.go": "9c0e2d4fbc51d23cae779cfc1d648d386aa1105d",
+        "ctlog.go": "90270f8ef1cc0529f1dc0d7bc44aef1e19e76e8c",
         "go.mod": {
-          "lines": "^(go|godebug) |^[a-z0-9]+=",
+          "lines": "^(go|godebug|filippo\\.io/sunlight) |^[a-z0-9]+=",
           "watched": [
-            "go 1.26.0"
+            "go 1.27.0",
+            "filippo.io/sunlight v0.11.0"
           ]
-        }
+        },
+        "internal/x509util/pem_cert_pool.go": "96c58b2b48f2cc8c68a6e20e7f2b193fbfce5e85"
       }
     },
     {
       "repository": "FiloSottile/sunlight",
       "branch": "main",
-      "reviewed": "25c882c52d7b3a2aa0d2f87d7ac6c27ab64697ee",
+      "reviewed": "b41c0a761d53263df7df0a4c1d6b7a1be366b714",
       "files": {
-        "internal/ctlog/http.go": "43bcb7e61a23fd654ae546886ed3e5bff89aaec6",
+        "internal/ctlog/http.go": "e4b82ef67264c789b315fd4d42b42b2795183187",
         "go.mod": {
-          "lines": "^(github\\.com/google/certificate-transparency-go|godebug) |^[a-z0-9]+=",
+          "lines": "^(go|godebug) |^[a-z0-9]+=",
           "watched": [
-            "github.com/google/certificate-transparency-go v1.3.3"
+            "go 1.27.0"
           ]
         },
-        "cmd/sunlight/sunlight.go": "8ddaeebe8a7d50eb84d3936052db4f0d2e60524f"
+        "cmd/sunlight/sunlight.go": "4a5329c5dab7af9a69cbe2de6e9e72038345c612",
+        "chain/chain.go": "6f980894356e8d39e7188cfdc4f08db19ef61a90",
+        "chain/certificate.go": "4cea46915e110c76b5ac26ff44aabf3cd2f9a314",
+        "chain/signature.go": "308b2089244873d08ad0df8e5ae43b7f2010438f",
+        "chain/roots.go": "e2cbaae34ec43ce41d3d85ad268c09c1d139cbb7"
       }
     },
     {
       "repository": "google/certificate-transparency-go",
       "branch": "master",
-      "reviewed": "f555d4fbf170f63cdbfba2dc410a1a94bbb567a1",
+      "reviewed": "f5e2c0c9abf97faf13a8ecb5a27f8a2daa2a3bed",
       "files": {
         "trillian/ctfe/handlers.go": "72d622ba3cea3e3c0f63ba2e4f65a199e3d334a4",
         "trillian/ctfe/cert_checker.go": "a62d16b6cab70b51e487034fed131fe311e0bc00",

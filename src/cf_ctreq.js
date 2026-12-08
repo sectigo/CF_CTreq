@@ -21,19 +21,18 @@
 // - If the first certificate has the CT poison extension (RFC 6962 section 3.1) it
 //   must be critical with a NULL value, and only add-pre-chain is permitted.
 //   If it does not, only add-chain is permitted.
-// - Sunlight only: a precertificate's issuer must not be a Precertificate Signing
-//   Certificate.
+// - Sunlight and TesseraCT only: a precertificate's issuer must not be a Precertificate
+//   Signing Certificate.
 // - Each certificate's issuer name must be byte-identical to the subject name of
 //   the next certificate in the chain. Signatures are not verified.
-// - The chain must not repeat a path identity in a way that the origin's path builder
-//   cannot follow.
+// - No certificate may appear twice in the chain.
 // - The chain must lead to one of the log's accepted roots, if CONFIG.logEnvironments
 //   gives the log a list of them (see ACCEPTED_ROOTS): the issuer name of one of its
 //   certificates (or the subject name of the last) must have the same hash as a root's.
 // - For such a log, the chain mustn't need a certificate with one of the keys that the
 //   origins block (see BLOCKED_KEY_NAMES) to lead to an accepted root.
-// - Sunlight only: each certificate's public key and signature algorithms must be RSA or
-//   ECDSA, as the OIDs that identify them show.
+// - Sunlight and TesseraCT only: each certificate's public key and signature algorithms
+//   must be RSA or ECDSA, as the OIDs that identify them show.
 // CONFIG.environment selects whose criteria apply: "sunlight", "tesseract", or
 // "trillian" rejects what that origin would reject, and "common" only rejects what
 // all of them would reject. CONFIG.logEnvironments can select a different one (and a
@@ -128,10 +127,9 @@ const CONFIG = {
 };
 
 // How each origin differs, as far as it affects which requests it rejects:
-// - x509: its X.509 parser, either Go's crypto/x509 ("go") or
-//   certificate-transparency-go's x509 ("ctgo");
-// - pathIdentity: how its path builder detects repetition: "certificate" for the whole
-//   DER certificate, or "subject-key-san" for the subject, public key and SAN;
+// - x509: its X.509 parser, either the chain verifier of Sunlight's filippo.io/sunlight/chain
+//   package ("chain", used by Sunlight since v0.11.0 and by TesseraCT since it replaced its
+//   lax509 package) or certificate-transparency-go's x509 ("ctgo");
 // - allowsOptions: it answers CORS preflight (OPTIONS) requests itself;
 // - rejectsPrecertSigningCerts: it doesn't support Precertificate Signing Certificates;
 // - requiresRsaOrEcdsa: it rejects a chain with a certificate whose public key or signature
@@ -140,15 +138,10 @@ const CONFIG = {
 // - maxBodyBytes: its (default) maximum request body size: fixed in Sunlight, and set
 //   by --max_cert_chain_bytes in TesseraCT and --max_cert_chain_size in Trillian.
 const ORIGINS = {
-  sunlight: { x509: "ctgo", pathIdentity: "certificate", allowsOptions: true, rejectsPrecertSigningCerts: true, requiresRsaOrEcdsa: true, allowsAnyOrigin: true, maxBodyBytes: 128 * 1024 },
-  tesseract: { x509: "go", pathIdentity: "subject-key-san", allowsOptions: false, rejectsPrecertSigningCerts: false, requiresRsaOrEcdsa: false, allowsAnyOrigin: false, maxBodyBytes: 512 * 1024 },
-  trillian: { x509: "ctgo", pathIdentity: "certificate", allowsOptions: false, rejectsPrecertSigningCerts: false, requiresRsaOrEcdsa: false, allowsAnyOrigin: false, maxBodyBytes: 512000 },
+  sunlight: { x509: "chain", allowsOptions: true, rejectsPrecertSigningCerts: true, requiresRsaOrEcdsa: true, allowsAnyOrigin: true, maxBodyBytes: 128 * 1024 },
+  tesseract: { x509: "chain", allowsOptions: false, rejectsPrecertSigningCerts: true, requiresRsaOrEcdsa: true, allowsAnyOrigin: false, maxBodyBytes: 512 * 1024 },
+  trillian: { x509: "ctgo", allowsOptions: false, rejectsPrecertSigningCerts: false, requiresRsaOrEcdsa: false, allowsAnyOrigin: false, maxBodyBytes: 512000 },
 };
-for (const [name, origin] of Object.entries(ORIGINS)) {
-  if (origin.pathIdentity !== "certificate" && origin.pathIdentity !== "subject-key-san") {
-    throw new Error(`ORIGINS.${name}.pathIdentity must be "certificate" or "subject-key-san"`);
-  }
-}
 // The origins that must all reject a request for it to be rejected, for each
 // environment.
 const ENVIRONMENTS = {
@@ -227,18 +220,24 @@ function logSettings(url) {
 const OID_CT_POISON = "\x2b\x06\x01\x04\x01\xd6\x79\x02\x04\x03"; // 1.3.6.1.4.1.11129.2.4.3
 const OID_CT_PRECERT_SIGNING = "\x2b\x06\x01\x04\x01\xd6\x79\x02\x04\x04"; // 1.3.6.1.4.1.11129.2.4.4
 const OID_EXT_KEY_USAGE = "\x55\x1d\x25"; // 2.5.29.37
-const OID_SUBJECT_ALT_NAME = "\x55\x1d\x11"; // 2.5.29.17
+// The extensions that the chain verifier rejects a certificate for having twice.
+const CHAIN_UNIQUE_EXTENSIONS = new Set([
+  "\x55\x1d\x13", // 2.5.29.19 basicConstraints
+  "\x55\x1d\x0f", // 2.5.29.15 keyUsage
+  OID_EXT_KEY_USAGE,
+  OID_CT_POISON,
+]);
 const NULL_VALUE = "\x05\x00";
-// The public key and signature algorithms that certificate-transparency-go's x509 (and so
-// Sunlight) identifies as RSA or ECDSA. It only identifies RSASSA-PSS as RSA if it supports
-// the parameters, which the snippet doesn't check, so it never rejects that.
+// The public key and signature algorithms that the chain verifier (Sunlight, TesseraCT)
+// accepts, identified by the exact bytes of their OIDs. It only accepts RSASSA-PSS with the
+// parameters that crypto/x509 accepts, which the snippet doesn't check, so it never rejects
+// that. It accepts a root signed with MD2, MD5 or SHA-224 with RSA, as it doesn't verify
+// a root's signature.
 const RSA_OR_ECDSA_KEYS = new Set([
   "\x2a\x86\x48\x86\xf7\x0d\x01\x01\x01", // 1.2.840.113549.1.1.1 rsaEncryption
   "\x2a\x86\x48\xce\x3d\x02\x01", // 1.2.840.10045.2.1 id-ecPublicKey
 ]);
 const RSA_OR_ECDSA_SIGNATURES = new Set([
-  "\x2a\x86\x48\x86\xf7\x0d\x01\x01\x02", // 1.2.840.113549.1.1.2 md2WithRSAEncryption
-  "\x2a\x86\x48\x86\xf7\x0d\x01\x01\x04", // 1.2.840.113549.1.1.4 md5WithRSAEncryption
   "\x2a\x86\x48\x86\xf7\x0d\x01\x01\x05", // 1.2.840.113549.1.1.5 sha1WithRSAEncryption
   "\x2a\x86\x48\x86\xf7\x0d\x01\x01\x0a", // 1.2.840.113549.1.1.10 RSASSA-PSS
   "\x2a\x86\x48\x86\xf7\x0d\x01\x01\x0b", // 1.2.840.113549.1.1.11 sha256WithRSAEncryption
@@ -249,6 +248,11 @@ const RSA_OR_ECDSA_SIGNATURES = new Set([
   "\x2a\x86\x48\xce\x3d\x04\x03\x02", // 1.2.840.10045.4.3.2 ecdsa-with-SHA256
   "\x2a\x86\x48\xce\x3d\x04\x03\x03", // 1.2.840.10045.4.3.3 ecdsa-with-SHA384
   "\x2a\x86\x48\xce\x3d\x04\x03\x04", // 1.2.840.10045.4.3.4 ecdsa-with-SHA512
+]);
+const ROOT_ONLY_SIGNATURES = new Set([
+  "\x2a\x86\x48\x86\xf7\x0d\x01\x01\x02", // 1.2.840.113549.1.1.2 md2WithRSAEncryption
+  "\x2a\x86\x48\x86\xf7\x0d\x01\x01\x04", // 1.2.840.113549.1.1.4 md5WithRSAEncryption
+  "\x2a\x86\x48\x86\xf7\x0d\x01\x01\x0e", // 1.2.840.113549.1.1.14 sha224WithRSAEncryption
 ]);
 
 // Standard, padded base64 (RFC 4648 section 4); atob() alone is more lenient. Go's
@@ -309,8 +313,9 @@ function lastChainKey(text) {
 
 
 // Decodes the DER TLV header at index i of a binary string. Returns null if the
-// header is malformed (including a length that is not minimally encoded, which Go's
-// crypto/x509 rejects), or if the value would extend past end.
+// header is malformed (including a length that is not minimally encoded), or if the
+// value would extend past end, as Go's cryptobyte (used by Sunlight's chain verifier)
+// does.
 function derDecode(data, i, end = data.length) {
   if (i + 2 > end) {
     return null;
@@ -408,16 +413,17 @@ function derChildren(data, parent) {
 }
 
 // Returns a key for the OBJECT IDENTIFIER whose contents are at [start, end) of a
-// binary string, or null if the origin's X.509 parser would reject it. Both parsers
-// reject an arc that is truncated, longer than 5 bytes, or 2^31 or more, but only Go's
-// crypto/x509 rejects an empty OID or an arc that isn't minimally encoded (with a
-// leading 0x80 byte): certificate-transparency-go's x509 reads such an arc as the
-// same number, so e.g. a poison extension's OID needn't be encoded canonically. The
-// key is the OID's minimal encoding (without any leading 0x80 bytes), so that two
-// OIDs have the same key exactly when they have the same arcs.
+// binary string, or null if the origin's X.509 parser would reject it. The chain verifier
+// (Sunlight, TesseraCT) compares OIDs by their exact bytes, without decoding them, so it
+// accepts any contents, and the key is those bytes. certificate-transparency-go's x509
+// (Trillian) rejects an arc that is truncated, longer than 5 bytes, or 2^31 or more, but
+// reads an arc that isn't minimally encoded (with a leading 0x80 byte) as the same number,
+// and an empty OID as no arcs, so its key is the OID's minimal encoding (without any
+// leading 0x80 bytes), so that two OIDs have the same key exactly when they have the same
+// arcs.
 function oidKey(der, start, end, origin) {
-  if (start === end) {
-    return origin.x509 === "go" ? null : "";
+  if (origin.x509 === "chain" || start === end) {
+    return der.slice(start, end);
   }
   let padded = false;
   let value = 0;
@@ -425,9 +431,6 @@ function oidKey(der, start, end, origin) {
   for (let i = start; i < end; i++) {
     const byte = der.charCodeAt(i);
     if (length === 0 && byte === 0x80) {
-      if (origin.x509 === "go") {
-        return null;
-      }
       padded = true;
     }
     if (++length > 5) {
@@ -464,10 +467,14 @@ function oidKey(der, start, end, origin) {
 // { oid, critical, value } entries (oid is a key from oidKey(); value is the DER location
 // of the extnValue contents) for the extensions that this snippet checks, in their order
 // in the certificate, or null if any extension is malformed, as the origin's X.509 parser
-// would. Only Go's crypto/x509 rejects two extensions of the same type.
-function certExtensions(cert, list, origin) {
+// would. certificate-transparency-go's x509 ignores anything after extnValue. The chain
+// verifier rejects that, and two basicConstraints, keyUsage, extKeyUsage or poison
+// extensions, unless the certificate may be a root (see parseCert()): then it only needs
+// the extnID, critical and extnValue fields to be well-formed TLVs, in that order.
+function certExtensions(cert, list, origin, mayBeRoot) {
   const extensions = [];
-  const seen = origin.x509 === "go" ? new Set() : null;
+  const strict = origin.x509 === "chain" && !mayBeRoot;
+  const seen = strict ? new Set() : null;
   for (let at = list.offset; at < list.end; ) {
     const entry = derDecode(cert, at, list.end);
     if (entry === null) {
@@ -475,7 +482,6 @@ function certExtensions(cert, list, origin) {
     }
     at = entry.end;
     // Extension ::= SEQUENCE { extnID OID, critical BOOLEAN DEFAULT FALSE, extnValue OCTET STRING }
-    // As for both X.509 parsers, anything after extnValue is ignored.
     const oid = entry.tag === 0x30 ? derDecode(cert, entry.offset, entry.end) : null;
     if (oid === null || oid.tag !== 0x06) {
       return null;
@@ -483,10 +489,10 @@ function certExtensions(cert, list, origin) {
     let critical = false;
     let i = oid.end;
     if (i < entry.end && cert.charCodeAt(i) === 0x01) {
-      // Both X.509 parsers only accept 0x00 (FALSE) and 0xFF (TRUE).
+      // Both X.509 parsers only accept 0x00 (FALSE) and 0xFF (TRUE), except for a root.
       const flag = derDecode(cert, i, entry.end);
       const byte = flag?.length === 1 ? cert.charCodeAt(flag.offset) : -1;
-      if (byte !== 0x00 && byte !== 0xff) {
+      if (flag === null || (!mayBeRoot && byte !== 0x00 && byte !== 0xff)) {
         return null;
       }
       critical = byte === 0xff;
@@ -494,36 +500,46 @@ function certExtensions(cert, list, origin) {
     }
     const value = derDecode(cert, i, entry.end);
     const id = oidKey(cert, oid.offset, oid.end, origin);
-    if (id === null || value === null || value.tag !== 0x04 || seen?.has(id)) {
+    if (id === null || value === null || value.tag !== 0x04 || (strict && value.end !== entry.end) || seen?.has(id)) {
       return null;
     }
-    seen?.add(id);
-    if (id === OID_CT_POISON || id === OID_EXT_KEY_USAGE || id === OID_SUBJECT_ALT_NAME) {
+    if (CHAIN_UNIQUE_EXTENSIONS.has(id)) {
+      seen?.add(id);
+    }
+    if (id === OID_CT_POISON || id === OID_EXT_KEY_USAGE) {
       extensions.push({ oid: id, critical, value });
     }
   }
   return extensions;
 }
 
-// Parses a certificate into { der, issuer, subject, extensions, signature, publicKey } (the
-// names being DER encodings including headers, and signature and publicKey the DER
-// locations of the signature AlgorithmIdentifier and the SubjectPublicKeyInfo), or returns
-// null if the origin's X.509 parser would reject it. The TBSCertificate is read field by
-// field, as far as the extensions, as the origin's parser reads it: the optional unique
-// IDs and extensions are only found directly after the public key, and anything after
-// them is ignored.
-// - Go's crypto/x509 (TesseraCT) only accepts v1, v2 and v3, and only reads the unique
-//   IDs from v2 and v3 certificates and the extensions from v3 certificates.
-// - certificate-transparency-go's x509 (Sunlight, Trillian) accepts any version and
-//   reads them regardless. Its encoding/asn1 ignores the length of an explicitly
-//   tagged field ([0] version, [3] extensions), reading the element after its header
-//   instead, and treats [3] as absent if that element isn't a SEQUENCE.
-function parseCert(der, origin) {
+// Parses a certificate into { der, issuer, subject, extensions, signature, publicKey,
+// mayBeRoot } (the names being DER encodings including headers, and signature and
+// publicKey the DER locations of the signature AlgorithmIdentifier in the TBSCertificate
+// and of the SubjectPublicKeyInfo), or returns null if the origin's X.509 parser would
+// reject it. The TBSCertificate is read field by field, as far as the extensions, as the
+// origin's parser reads it, and the signature algorithm after it must be byte-identical
+// to the one inside it.
+// - The chain verifier (Sunlight, TesseraCT) only accepts v1, v2 and v3, and only
+//   extensions in v3. Every field must be DER, the unique IDs and extensions must directly
+//   follow the public key, and nothing may follow them, nor the signature value. But it
+//   doesn't parse the last certificate of a chain of two or more if it is byte for byte
+//   one of the log's roots, which it reads more loosely, as far as its extensions:
+//   mayBeRoot is true for such a certificate, as the snippet doesn't know the roots, and
+//   then only what both readings would reject is rejected.
+// - certificate-transparency-go's x509 (Trillian) accepts any version and reads the
+//   unique IDs and extensions regardless, and ignores anything after them. Its
+//   encoding/asn1 ignores the length of an explicitly tagged field ([0] version, [3]
+//   extensions), reading the element after its header instead, and treats [3] as absent
+//   if that element isn't a SEQUENCE.
+function parseCert(der, origin, mayBeRoot) {
   const root = derDecode(der, 0);
   const tbs = root && derDecode(der, root.offset, root.end);
   if (tbs === null || tbs.tag !== 0x30) {
     return null;
   }
+  const chain = origin.x509 === "chain";
+  mayBeRoot &&= chain;
   let i = tbs.offset;
   const peek = (tag) => i < tbs.end && der.charCodeAt(i) === tag;
   // Returns the next field and moves past it, or returns null if it is malformed or
@@ -549,7 +565,11 @@ function parseCert(der, origin) {
   // version [0] EXPLICIT INTEGER DEFAULT v1 (0), which may also be encoded explicitly.
   let version = 0;
   if (peek(0xa0)) {
-    if (origin.x509 === "go") {
+    if (mayBeRoot) {
+      if (read(0xa0) === null) {
+        return null; // Its contents aren't read.
+      }
+    } else if (chain) {
       const wrapper = read(0xa0);
       const integer = wrapper && derDecode(der, wrapper.offset, wrapper.end);
       if (integer === null || integer.tag !== 0x02 || integer.length !== 1 || integer.end !== wrapper.end) {
@@ -569,25 +589,37 @@ function parseCert(der, origin) {
     return null;
   }
   const [, signature, issuer, , subject, publicKey] = fields;
-  // Both X.509 parsers require the signature algorithm after the TBSCertificate to be
-  // byte-identical to the one inside it.
-  const outerSignature = derDecode(der, tbs.end, root.end);
-  if (outerSignature?.tag !== 0x30 || der.slice(outerSignature.start, outerSignature.end) !== der.slice(signature.start, signature.end)) {
-    return null;
-  }
-  let extensions = [];
-  if (origin.x509 === "go") {
-    if (version >= 1) {
-      // issuerUniqueID [1] and subjectUniqueID [2], both IMPLICIT and optional.
-      if ((peek(0x81) && read(0x81) === null) || (peek(0x82) && read(0x82) === null)) {
+  // The signature algorithm and signature value after the TBSCertificate, which the chain
+  // verifier doesn't read in a root.
+  if (!mayBeRoot) {
+    const outerSignature = derDecode(der, tbs.end, root.end);
+    if (outerSignature?.tag !== 0x30 || der.slice(outerSignature.start, outerSignature.end) !== der.slice(signature.start, signature.end)) {
+      return null;
+    }
+    if (chain) {
+      const value = derDecode(der, outerSignature.end, root.end);
+      if (value?.tag !== 0x03 || value.length === 0 || der.charCodeAt(value.offset) !== 0 || value.end !== root.end) {
         return null;
       }
-      if (version === 2 && peek(0xa3)) {
-        // As in Go, anything after the SEQUENCE inside [3] is ignored.
-        const wrapper = read(0xa3);
-        const list = wrapper && derDecode(der, wrapper.offset, wrapper.end);
-        extensions = list !== null && list.tag === 0x30 ? certExtensions(der, list, origin) : null;
+    }
+  }
+  let extensions = [];
+  if (chain) {
+    // issuerUniqueID [1] and subjectUniqueID [2], both IMPLICIT and optional, then
+    // extensions [3].
+    if ((peek(0x81) && read(0x81) === null) || (peek(0x82) && read(0x82) === null)) {
+      return null;
+    }
+    if (peek(0xa3)) {
+      const wrapper = read(0xa3);
+      const list = wrapper && derDecode(der, wrapper.offset, wrapper.end);
+      if (list?.tag !== 0x30 || (!mayBeRoot && (version !== 2 || list.end !== wrapper.end))) {
+        return null;
       }
+      extensions = certExtensions(der, list, origin, mayBeRoot);
+    }
+    if (!mayBeRoot && i !== tbs.end) {
+      return null;
     }
   } else {
     // certificate-transparency-go parses the header of the next element (if any) for
@@ -616,7 +648,7 @@ function parseCert(der, origin) {
         }
         if (inner.tag === 0x30) {
           const list = read(0x30);
-          extensions = list && certExtensions(der, list, origin);
+          extensions = list && certExtensions(der, list, origin, false);
         }
       }
     }
@@ -631,13 +663,16 @@ function parseCert(der, origin) {
     extensions,
     signature,
     publicKey,
+    mayBeRoot,
   };
 }
 
-// Returns whether a parsed certificate is a Precertificate Signing Certificate, as
-// Sunlight (certificate-transparency-go's ct.IsPreIssuer) determines it: an extended
-// key usage extension contains the CT precertificate signing OID. Only a cleanly
-// parsed extension counts, so that this is never true when Sunlight's isn't.
+// Returns whether a parsed certificate is a Precertificate Signing Certificate, as the
+// chain verifier (Sunlight, TesseraCT) determines it: its extended key usage extension
+// contains the CT precertificate signing OID (compared byte for byte). Only a cleanly
+// parsed extension counts, so that this is never true when the origin's isn't. (A root
+// can't be one, so a certificate that may be a root and is one isn't a root, and its
+// extension must then be clean.)
 function isPrecertSigningCert({ der, extensions }, origin) {
   return extensions.some((e) => {
     if (e.oid !== OID_EXT_KEY_USAGE) {
@@ -658,11 +693,11 @@ const entryRejection = (reason, message, index, detail) => rejection(reason, mes
 
 // Parses a chain of DER certificates (each already known to be a DER SEQUENCE) as the
 // origin's X.509 parser would, returning the parsed certificates, or the index of the
-// first one that it would reject.
+// first one that it would reject. The last of two or more may be one of the log's roots.
 function parseChain(ders, origin) {
   const certs = [];
   for (const [index, der] of ders.entries()) {
-    const parsed = parseCert(der, origin);
+    const parsed = parseCert(der, origin, index > 0 && index === ders.length - 1);
     if (parsed === null) {
       return index;
     }
@@ -702,46 +737,16 @@ function chainRejection(origin, certs, isPreChainAPI) {
       return rejection("issuer-mismatch", "issuer of a certificate does not match the subject of the next certificate in the chain", 400, {}, `the issuer of chain[${i}] does not match the subject of chain[${i + 1}]`);
     }
   }
-  const repeated = repeatedCertificate(origin, certs);
-  if (repeated !== null) {
-    return entryRejection("chain-repeated", "chain contains a repeated path identity", repeated[1], `has the same path identity as chain[${repeated[0]}]`);
+  // All the origins reject a certificate that appears twice.
+  for (let i = 1; i < certs.length; i++) {
+    const previous = certs.findIndex((cert, j) => j < i && cert.der === certs[i].der);
+    if (previous >= 0) {
+      return entryRejection("cert-duplicated", "chain contains a certificate more than once", i, `is the same certificate as chain[${previous}]`);
+    }
   }
   return null;
 }
 
-// CT-Go avoids a certificate already in the path. TesseraCT instead compares subjects,
-// public keys and SAN extension values. Identical SPKIs guarantee equal parsed public keys,
-// but different encodings might also represent the same key. If an earlier certificate
-// could trigger TesseraCT's SAN-presence early return, leave the chain to the origin.
-function repeatedCertificate(origin, certs) {
-  for (let i = 1; i < certs.length; i++) {
-    const candidate = certs[i];
-    if (origin.pathIdentity === "certificate") {
-      const previous = certs.findIndex((cert, j) => j < i && cert.der === candidate.der);
-      if (previous >= 0) {
-        return [previous, i];
-      }
-      continue;
-    }
-    const candidateSan = candidate.extensions.find((e) => e.oid === OID_SUBJECT_ALT_NAME);
-    const candidateKey = candidate.der.slice(candidate.publicKey.start, candidate.publicKey.end);
-    for (let j = 0; j < i; j++) {
-      const previous = certs[j];
-      if (previous.subject !== candidate.subject) {
-        continue;
-      }
-      const previousSan = previous.extensions.find((e) => e.oid === OID_SUBJECT_ALT_NAME);
-      if ((candidateSan === undefined) !== (previousSan === undefined)) {
-        break;
-      }
-      if (candidateKey === previous.der.slice(previous.publicKey.start, previous.publicKey.end) &&
-          (candidateSan === undefined || candidate.der.slice(candidateSan.value.offset, candidateSan.value.end) === previous.der.slice(previousSan.value.offset, previousSan.value.end))) {
-        return [j, i];
-      }
-    }
-  }
-  return null;
-}
 
 // An issuer or the last subject must match an accepted root; stop at the first match. And
 // the chain mustn't need a certificate with a blocked key to lead to it: the origins leave
@@ -774,30 +779,30 @@ function rootRejection(certs, roots) {
 
 const keyRejection = (blockedAt) => (blockedAt < 0 ? null : rejection("key-blocked", "chain needs a certificate with a blocked key", 400, {}, `the issuer of chain[${blockedAt}] has a blocked key`));
 
-// Sunlight rejects a chain with a certificate whose public key or signature algorithm (as
-// certificate-transparency-go's x509 identifies it by its OID) isn't RSA or ECDSA. Each
-// certificate in the chain is checked, as the origin only accepts the submitted chain
-// (perhaps followed by a root). An algorithm whose OID can't be read cleanly is not
-// rejected, as the origin's parser might read it differently.
+// The chain verifier (Sunlight, TesseraCT) rejects a chain with a certificate whose public
+// key or signature algorithm (identified by the exact bytes of its OID) isn't RSA or ECDSA,
+// or can't be read. Each certificate in the chain is checked, as the origin only accepts the
+// submitted chain (perhaps followed by a root). A root may also be signed with MD2, MD5 or
+// SHA-224 with RSA.
 function algorithmRejection(origin, certs) {
   if (!origin.requiresRsaOrEcdsa) {
     return null;
   }
-  for (const [index, { der, signature, publicKey }] of certs.entries()) {
+  for (const [index, { der, signature, publicKey, mayBeRoot }] of certs.entries()) {
     const key = algorithmOid(der, derDecode(der, publicKey.offset, publicKey.end), origin);
-    if (key !== null && !RSA_OR_ECDSA_KEYS.has(key)) {
+    if (!RSA_OR_ECDSA_KEYS.has(key)) {
       return entryRejection("algorithm-unsupported", "chain entry's key or signature algorithm is not RSA or ECDSA", index, "has a public key algorithm other than RSA or ECDSA");
     }
     const algorithm = algorithmOid(der, signature, origin);
-    if (algorithm !== null && !RSA_OR_ECDSA_SIGNATURES.has(algorithm)) {
+    if (!RSA_OR_ECDSA_SIGNATURES.has(algorithm) && !(mayBeRoot && ROOT_ONLY_SIGNATURES.has(algorithm))) {
       return entryRejection("algorithm-unsupported", "chain entry's key or signature algorithm is not RSA or ECDSA", index, "has a signature algorithm other than RSA or ECDSA");
     }
   }
   return null;
 }
 
-// Returns the key (see oidKey()) of the OID in an AlgorithmIdentifier, or null if it can't
-// be read cleanly.
+// Returns the key (see oidKey()) of the OID at the start of an AlgorithmIdentifier, or null
+// if it can't be read.
 function algorithmOid(der, identifier, origin) {
   const oid = identifier?.tag === 0x30 ? derDecode(der, identifier.offset, identifier.end) : null;
   return oid?.tag === 0x06 ? oidKey(der, oid.offset, oid.end, origin) : null;

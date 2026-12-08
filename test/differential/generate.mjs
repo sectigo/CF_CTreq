@@ -2,14 +2,18 @@
 // tests: random chains of certificates with structural variants (versions, padded
 // and empty OIDs, poison and critical flag variants, Precertificate Signing
 // Certificates, malformed and misplaced extensions, mismatched signature algorithms,
-// Ed25519, RSA and padded key and signature algorithm OIDs, matching and mismatching
-// names, repeated certificates and SANs, bit flips), wrapped in JSON with chain key,
-// escape, whitespace and BOM variants, and base64 variants.
+// Ed25519, RSA and padded key and signature algorithm OIDs, CA certificates with and
+// without basicConstraints, matching and mismatching names, repeated certificates, bit
+// flips), wrapped in JSON with chain key, escape, whitespace and BOM variants, and base64
+// variants.
 import { tlv, seq, ctOid, OID_EKU, ext, makeCert as makeAnyCert, b64, ED25519, ED25519_KEY, ID_EC_PUBLIC_KEY, P256_KEY, p256Key } from "../der.mjs";
 
 // Certificates have a valid P-256 key unless the options give another.
 const makeCert = (options) => makeAnyCert({ publicKey: P256_KEY, ...options });
-const ISSUER = b64(makeCert({ subject: Buffer.from("Test CA") }));
+// basicConstraints with cA set, without which the chain verifier (Sunlight, TesseraCT)
+// rejects an intermediate.
+const CA = ext([0x55, 0x1d, 0x13], true, seq(tlv(0x01, [0xff])));
+const ISSUER = b64(makeCert({ subject: Buffer.from("Test CA"), extensions: [CA] }));
 
 const NULL = [0x05, 0x00];
 const SERVER_AUTH = [0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x01];
@@ -46,8 +50,9 @@ export function generate({ seed = 1, count = 5000 } = {}) {
     if (r < 9) return pick([seq(tlv(0x04, [1]), tlv(0x04, [2])), Buffer.from(NULL), seq()]);
     return ext([0x2a, rnd(100)], false, [0x04, 0x00]);
   };
-  const certificate = (subject, issuer) => {
+  const certificate = (subject, issuer, ca) => {
     const extensions = Array.from({ length: rnd(5) }, extension);
+    if (ca && rnd(4)) extensions.splice(rnd(extensions.length + 1), 0, CA);
     if (rnd(6) === 0 && extensions.length) extensions.push(extensions[rnd(extensions.length)]);
     const options = { subject: Buffer.from(subject), version: pick([[2], [2], [2], null, [0], [1], [3], [0xff], [0x00, 0x02]]) };
     if (rnd(10) === 0) options.versionField = pick([[0xa0, 0x7f, 0x02, 0x01, 0x02], [0xa0, 0x03, 0x02, 0x01, 0x02], [0xa0, 0x00]]);
@@ -64,12 +69,13 @@ export function generate({ seed = 1, count = 5000 } = {}) {
     if (rnd(6) === 0) options.afterExtensions = pick([NULL, [0x04, 0x85], [0xff, 0xff, 0xff], [0xbf, 0x1f, 0x00]]);
     if (rnd(6) === 0) options.beforeExtensions = pick([NULL, [...tlv(0x81, [0, 1])], [...tlv(0x81, [0, 1]), ...tlv(0x82, [0, 2])], [0x81, 0x7f]]);
     if (rnd(12) === 0) options.outerAlgorithm = pick([seq(tlv(0x06, [...ECDSA_SHA256.slice(0, -1), 0x03])), seq(tlv(0x06, ECDSA_SHA256), Buffer.from(NULL)), Buffer.from(NULL)]);
-    // Sunlight rejects certificates without an RSA or ECDSA key and signature, as
-    // certificate-transparency-go's x509 identifies them by their (perhaps padded) OIDs.
+    // Sunlight and TesseraCT reject certificates without an RSA or ECDSA key and signature,
+    // as the chain verifier identifies them by the exact bytes of their OIDs, and accept
+    // MD2, MD5 and SHA-224 with RSA only for a root.
     const rsa = (n) => [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, n];
     const algorithms = rnd(8);
     if (algorithms === 0) options.publicKey = pick([ED25519_KEY, p256Key(pad(ID_EC_PUBLIC_KEY)), p256Key(rsa(1)), p256Key([]), p256Key(pad(rsa(1)))]);
-    if (algorithms === 1) options.algorithm = pick([ED25519, seq(tlv(0x06, pad(ECDSA_SHA256))), seq(tlv(0x06, rsa(10)), Buffer.from(NULL)), seq(tlv(0x06, rsa(11)), Buffer.from(NULL)), seq(tlv(0x06, [0x2b, 0x0e, 0x03, 0x02, 0x1d])), seq(tlv(0x06, []))]);
+    if (algorithms === 1) options.algorithm = pick([ED25519, seq(tlv(0x06, pad(ECDSA_SHA256))), seq(tlv(0x06, rsa(10)), Buffer.from(NULL)), seq(tlv(0x06, rsa(11)), Buffer.from(NULL)), seq(tlv(0x06, [0x2b, 0x0e, 0x03, 0x02, 0x1d])), seq(tlv(0x06, [])), ...[2, 4, 14].map((n) => seq(tlv(0x06, rsa(n)), Buffer.from(NULL)))]);
     if (algorithms === 2) [options.publicKey, options.algorithm] = [ED25519_KEY, ED25519];
     let cert = makeCert(options);
     // makeCert's issuer is "Test CA": replace it with another 7-character name.
@@ -84,28 +90,29 @@ export function generate({ seed = 1, count = 5000 } = {}) {
     const certs = [];
     for (let k = 1 + rnd(3); k > 0; k--) {
       const subject = certs.length === 0 ? "a".repeat(1 + rnd(100)) : pick(["Test CA", "Test CA", "Other C"]);
-      certs.push(certificate(subject, pick(["Test CA", "Test CA", "Other C"])));
+      certs.push(certificate(subject, pick(["Test CA", "Test CA", "Other C"]), certs.length > 0));
     }
     return certs;
   };
   const preIssuerChain = () => {
     const precert = b64(makeCert({ extensions: [ext(pick([ctOid(3), pad(ctOid(3))]), true, NULL), ...(rnd(2) ? [extension()] : [])], version: pick([[2], null]) }));
-    const issuer = b64(makeCert({ subject: Buffer.from("Test CA"), version: pick([[2], [2], null]), extensions: Array.from({ length: 1 + rnd(2) }, eku) }));
+    const issuer = b64(makeCert({ subject: Buffer.from("Test CA"), version: pick([[2], [2], null]), extensions: [CA, ...Array.from({ length: 1 + rnd(2) }, eku)] }));
     return rnd(3) ? [precert, issuer] : [precert, issuer, ISSUER];
   };
   const repeatedChain = () => {
     const leaf = b64(makeCert({ subject: Buffer.from("Leaf") }));
     const ca = (issuer, san) => b64(makeCert({
       subject: Buffer.from("Test CA"), issuer,
-      ...(san && { extensions: [ext([0x55, 0x1d, 0x11], false, seq(tlv(0x82, Buffer.from(san))))] }),
+      extensions: [CA, ...(san ? [ext([0x55, 0x1d, 0x11], false, seq(tlv(0x82, Buffer.from(san))))] : [])],
     }));
     const a = ca("Test CA");
     const b = ca("Root CA");
     const withSan = ca("Test CA", "one.example");
     return pick([[leaf, a, a], [leaf, a, b], [leaf, withSan, a, b], [leaf, withSan, a, a, b], [leaf, withSan, ca("Root CA", "two.example")]]);
   };
-  // A chain with no deliberate defects (other than possibly a padded poison OID, which
-  // only Go's crypto/x509 rejects), so that most origins would accept it.
+  // A chain with no deliberate defects (other than possibly a padded poison OID, which is
+  // a poison extension only for certificate-transparency-go's x509), so that most origins
+  // would accept it.
   const validChain = () => {
     const poisoned = rnd(2) === 0;
     const extensions = [...(poisoned ? [ext(pick([ctOid(3), ctOid(3), ctOid(3), pad(ctOid(3))]), true, NULL)] : []), ...Array.from({ length: rnd(3) }, (_, k) => ext([0x2a, 10 + k], k === 0 && rnd(2) === 0, [0x04, 0x00]))];

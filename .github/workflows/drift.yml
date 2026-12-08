@@ -42,11 +42,12 @@ jobs:
         with:
           go-version: stable
           cache-dependency-path: test/differential/origins/go.sum
-      - name: Use the certificate-transparency-go versions of Sunlight's main branch and Trillian's master branch
+      - name: Use the chain verifier of Sunlight's main branch and the version that TesseraCT's main branch requires, and Trillian's master branch
         run: |
-          sunlight=$(curl -fsSL https://raw.githubusercontent.com/FiloSottile/sunlight/main/go.mod | awk '$1 == "github.com/google/certificate-transparency-go" { print $2 }')
-          test -n "$sunlight"
-          echo "CTREQ_DIFF_SUNLIGHT=$sunlight" >> "$GITHUB_ENV"
+          tesseract=$(curl -fsSL https://raw.githubusercontent.com/transparency-dev/tesseract/main/go.mod | awk '$1 == "filippo.io/sunlight" { print $2 }')
+          test -n "$tesseract"
+          echo "CTREQ_DIFF_SUNLIGHT=main" >> "$GITHUB_ENV"
+          echo "CTREQ_DIFF_TESSERACT=$tesseract" >> "$GITHUB_ENV"
           echo "CTREQ_DIFF_TRILLIAN=master" >> "$GITHUB_ENV"
       - run: npm run test:differential
         env:
@@ -65,11 +66,12 @@ jobs:
         with:
           go-version: stable
           cache-dependency-path: test/differential/origins/go.sum
-      - name: Use the certificate-transparency-go versions of Sunlight's main branch and Trillian's master branch
+      - name: Use the chain verifier of Sunlight's main branch and the version that TesseraCT's main branch requires, and Trillian's master branch
         run: |
-          sunlight=$(curl -fsSL https://raw.githubusercontent.com/FiloSottile/sunlight/main/go.mod | awk '$1 == "github.com/google/certificate-transparency-go" { print $2 }')
-          test -n "$sunlight"
-          echo "CTREQ_DIFF_SUNLIGHT=$sunlight" >> "$GITHUB_ENV"
+          tesseract=$(curl -fsSL https://raw.githubusercontent.com/transparency-dev/tesseract/main/go.mod | awk '$1 == "filippo.io/sunlight" { print $2 }')
+          test -n "$tesseract"
+          echo "CTREQ_DIFF_SUNLIGHT=main" >> "$GITHUB_ENV"
+          echo "CTREQ_DIFF_TESSERACT=$tesseract" >> "$GITHUB_ENV"
           echo "CTREQ_DIFF_TRILLIAN=master" >> "$GITHUB_ENV"
       - run: npm run test:replay
 

@@ -38,6 +38,10 @@ const expected = (byEnvironment) => {
   assert.ok(Object.hasOwn(byEnvironment, ENVIRONMENT), `no expectation for environment ${ENVIRONMENT}`);
   return byEnvironment[ENVIRONMENT];
 };
+// The expected value when it depends on the X.509 parser: Sunlight's chain verifier
+// (Sunlight, TesseraCT) or certificate-transparency-go's (Trillian). "common" only rejects
+// if both would, with TesseraCT's reason.
+const byParser = (chain, ctgo) => expected({ sunlight: chain, tesseract: chain, trillian: ctgo, common: chain === "forwarded" || ctgo === "forwarded" ? "forwarded" : chain });
 // The largest body that some origin in the environment accepts by default.
 const MAX_BODY = expected({ sunlight: 128 * 1024, tesseract: 512 * 1024, trillian: 512000, common: 512 * 1024 });
 
@@ -585,123 +589,166 @@ describe("X.509 certificate parsing", () => {
     assert.equal(forwarded, null);
   });
 
-  test("unknown or malformed certificate versions are only rejected by TesseraCT", async () => {
+  test("unknown or malformed certificate versions are only rejected by Sunlight and TesseraCT", async () => {
     // v4, negative, and non-minimally encoded.
     for (const version of [[3], [0xff], [0x00, 0x02]]) {
       const res = await snippet.fetch(post("/ct/v1/add-chain", { chain: [b64(makeCert({ version })), ISSUER] }));
-      assert.equal(outcome(res), expected({ tesseract: "cert-unparseable", sunlight: "forwarded", trillian: "forwarded", common: "forwarded" }), JSON.stringify(version));
+      assert.equal(outcome(res), byParser("cert-unparseable", "forwarded"), JSON.stringify(version));
     }
   });
 
-  test("extensions in v1 and v2 certificates are only read by Sunlight and Trillian", async () => {
+  test("extensions in v1 and v2 certificates are rejected by Sunlight and TesseraCT, and read by Trillian", async () => {
     const malformed = seq(tlv(0x04, [1]), tlv(0x04, [2]));
     // v1 (no version field, or explicitly 0) and v2.
     for (const version of [null, [0], [1]]) {
       const label = JSON.stringify(version);
       const poisoned = b64(makeCert({ version, extensions: [POISON_EXT] }));
       let res = await snippet.fetch(post("/ct/v1/add-chain", { chain: [poisoned, ISSUER] }));
-      assert.equal(outcome(res), expected({ tesseract: "forwarded", sunlight: "precert-on-add-chain", trillian: "precert-on-add-chain", common: "forwarded" }), label);
+      assert.equal(outcome(res), byParser("cert-unparseable", "precert-on-add-chain"), label);
       res = await snippet.fetch(post("/ct/v1/add-pre-chain", { chain: [poisoned, ISSUER] }));
-      assert.equal(outcome(res), expected({ tesseract: "cert-on-add-pre-chain", sunlight: "forwarded", trillian: "forwarded", common: "forwarded" }), label);
+      assert.equal(outcome(res), byParser("cert-unparseable", "forwarded"), label);
       res = await snippet.fetch(post("/ct/v1/add-chain", { chain: [b64(makeCert({ version, extensions: [malformed] })), ISSUER] }));
-      assert.equal(outcome(res), expected({ tesseract: "forwarded", sunlight: "cert-unparseable", trillian: "cert-unparseable", common: "forwarded" }), label);
+      assert.equal(outcome(res), "cert-unparseable", label);
     }
   });
 
-  test("structures that Go's crypto/x509 tolerates around the extensions are accepted", async () => {
+  test("structures around the extensions that only Trillian tolerates", async () => {
     const precerts = {
       "element after extnValue": makeCert({ extensions: [seq(tlv(0x06, ctOid(3)), tlv(0x01, [0xff]), tlv(0x04, NULL), Buffer.from(NULL))] }),
       "data after the SEQUENCE inside [3]": makeCert({ extensionsField: tlv(0xa3, Buffer.concat([seq(POISON_EXT), Buffer.from(NULL)])) }),
       "malformed data after [3]": makeCert({ extensions: [POISON_EXT], afterExtensions: [0xff, 0xff, 0xff] }),
-      "unique IDs before [3]": makeCert({ extensions: [POISON_EXT], beforeExtensions: [...tlv(0x81, [0, 1]), ...tlv(0x82, [0, 2])] }),
     };
     for (const [name, cert] of Object.entries(precerts)) {
       const body = JSON.stringify({ chain: [b64(cert), ISSUER] });
-      forwarded = null;
-      const res = await snippet.fetch(post("/ct/v1/add-pre-chain", body));
-      assert.equal(res.status, 200, name);
-      assert.equal(forwarded.body, body, name);
-      assert.equal((await snippet.fetch(post("/ct/v1/add-chain", body))).headers.get("X-CTreq-Reject"), "precert-on-add-chain", name);
+      assert.equal(outcome(await snippet.fetch(post("/ct/v1/add-pre-chain", body))), byParser("cert-unparseable", "forwarded"), name);
+      assert.equal(outcome(await snippet.fetch(post("/ct/v1/add-chain", body))), byParser("cert-unparseable", "precert-on-add-chain"), name);
     }
-  });
-
-  test("extensions are only read where Go's crypto/x509 looks for them", async () => {
-    // Go only looks for [3] directly after the public key and the optional unique IDs.
-    const cert = b64(makeCert({ extensions: [POISON_EXT], beforeExtensions: NULL }));
-    const res = await snippet.fetch(post("/ct/v1/add-chain", { chain: [cert, ISSUER] }));
-    assert.equal(res.status, 200);
+    // All the origins accept unique IDs before [3].
+    const body = JSON.stringify({ chain: [b64(makeCert({ extensions: [POISON_EXT], beforeExtensions: [...tlv(0x81, [0, 1]), ...tlv(0x82, [0, 2])] })), ISSUER] });
     forwarded = null;
-    const pre = await snippet.fetch(post("/ct/v1/add-pre-chain", { chain: [cert, ISSUER] }));
-    assert.equal(pre.headers.get("X-CTreq-Reject"), "cert-on-add-pre-chain");
+    assert.equal(outcome(await snippet.fetch(post("/ct/v1/add-pre-chain", body))), "forwarded");
+    assert.equal(forwarded.body, body);
+    assert.equal(outcome(await snippet.fetch(post("/ct/v1/add-chain", body))), "precert-on-add-chain");
   });
 
-  test("duplicate extensions are only rejected by TesseraCT", async () => {
-    const duplicated = b64(makeCert({ extensions: [POISON_EXT, POISON_EXT] }));
-    const res = await snippet.fetch(post("/ct/v1/add-pre-chain", { chain: [duplicated, ISSUER] }));
-    assert.equal(outcome(res), expected({ tesseract: "cert-unparseable", sunlight: "forwarded", trillian: "forwarded", common: "forwarded" }));
+  test("an element between the public key and the extensions is only tolerated by Trillian", async () => {
+    // Trillian only looks for [3] directly after the public key and the optional unique
+    // IDs, ignoring anything else; Sunlight and TesseraCT reject anything else.
+    const cert = b64(makeCert({ extensions: [POISON_EXT], beforeExtensions: NULL }));
+    assert.equal(outcome(await snippet.fetch(post("/ct/v1/add-chain", { chain: [cert, ISSUER] }))), byParser("cert-unparseable", "forwarded"));
+    assert.equal(outcome(await snippet.fetch(post("/ct/v1/add-pre-chain", { chain: [cert, ISSUER] }))), byParser("cert-unparseable", "cert-on-add-pre-chain"));
   });
 
-  test("extension OIDs are decoded as the origin's X.509 parser decodes them", async () => {
-    // The poison OID with its 11129 arc (0xd6 0x79) padded with a leading 0x80 byte,
-    // which only certificate-transparency-go's x509 (Sunlight, Trillian) accepts.
+  test("only Sunlight and TesseraCT reject duplicate basicConstraints, keyUsage, extKeyUsage or poison extensions", async () => {
+    const serverAuth = ext(OID_EKU, false, seq(tlv(0x06, [0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x01])));
+    const basicConstraints = ext([0x55, 0x1d, 0x13], true, seq(tlv(0x01, [0xff])));
+    for (const [name, endpoint, extensions] of [["poison", "add-pre-chain", [POISON_EXT, POISON_EXT]], ["extKeyUsage", "add-chain", [serverAuth, serverAuth]], ["basicConstraints", "add-chain", [basicConstraints, basicConstraints]]]) {
+      const res = await snippet.fetch(post(`/ct/v1/${endpoint}`, { chain: [b64(makeCert({ extensions })), ISSUER] }));
+      assert.equal(outcome(res), byParser("cert-unparseable", "forwarded"), name);
+    }
+    // Other extensions may appear twice.
+    const other = ext([0x2a, 0x03], false, NULL);
+    assert.equal(outcome(await snippet.fetch(post("/ct/v1/add-chain", { chain: [b64(makeCert({ extensions: [other, other] })), ISSUER] }))), "forwarded");
+  });
+
+  test("extension OIDs are compared as the origin's X.509 parser compares them", async () => {
+    // The poison OID with its 11129 arc (0xd6 0x79) padded with a leading 0x80 byte. Only
+    // certificate-transparency-go's x509 (Trillian) decodes it as the poison OID; Sunlight's
+    // chain verifier compares OIDs byte for byte, so to it it's another extension.
     const paddedPoison = [0x2b, 0x06, 0x01, 0x04, 0x01, 0x80, 0xd6, 0x79, 0x02, 0x04, 0x03];
     const padded = b64(makeCert({ extensions: [ext(paddedPoison, true, NULL)] }));
     let res = await snippet.fetch(post("/ct/v1/add-pre-chain", { chain: [padded, ISSUER] }));
-    assert.equal(outcome(res), expected({ tesseract: "cert-unparseable", sunlight: "forwarded", trillian: "forwarded", common: "forwarded" }));
+    assert.equal(outcome(res), byParser("cert-on-add-pre-chain", "forwarded"));
     res = await snippet.fetch(post("/ct/v1/add-chain", { chain: [padded, ISSUER] }));
-    assert.equal(outcome(res), expected({ tesseract: "cert-unparseable", sunlight: "precert-on-add-chain", trillian: "precert-on-add-chain", common: "cert-unparseable" }));
-    // A padded valid poison extension is the one checked, not a later canonical one.
+    assert.equal(outcome(res), byParser("forwarded", "precert-on-add-chain"));
+    // To Trillian, a padded valid poison extension is the one checked, not a later canonical
+    // one, which is the one Sunlight and TesseraCT check.
     const both = b64(makeCert({ extensions: [ext(paddedPoison, true, NULL), ext(ctOid(3), false, NULL)] }));
     res = await snippet.fetch(post("/ct/v1/add-pre-chain", { chain: [both, ISSUER] }));
-    assert.equal(outcome(res), expected({ tesseract: "cert-unparseable", sunlight: "forwarded", trillian: "forwarded", common: "forwarded" }));
-    // An empty OID, which only certificate-transparency-go's x509 accepts (when it retries laxly).
+    assert.equal(outcome(res), byParser("poison-invalid", "forwarded"));
+    // An empty OID, which both accept (certificate-transparency-go when it retries laxly).
     res = await snippet.fetch(post("/ct/v1/add-chain", { chain: [b64(makeCert({ extensions: [ext([], false, NULL)] })), ISSUER] }));
-    assert.equal(outcome(res), expected({ tesseract: "cert-unparseable", sunlight: "forwarded", trillian: "forwarded", common: "forwarded" }));
-    // Arcs that both parsers reject: 2^31, longer than 5 bytes, and truncated; and 2^31 - 1, which both accept.
+    assert.equal(outcome(res), "forwarded");
+    // Arcs that only certificate-transparency-go rejects: 2^31, longer than 5 bytes, and
+    // truncated; and 2^31 - 1, which both accept.
     const arcs = { "2^31": [0x2b, 0x88, 0x80, 0x80, 0x80, 0x00], "6 bytes": [0x2b, 0x80, 0x80, 0x80, 0x80, 0x80, 0x01], truncated: [0x2b, 0x86] };
     for (const [name, oid] of Object.entries(arcs)) {
       res = await snippet.fetch(post("/ct/v1/add-chain", { chain: [b64(makeCert({ extensions: [ext(oid, false, NULL)] })), ISSUER] }));
-      assert.equal(outcome(res), "cert-unparseable", name);
+      assert.equal(outcome(res), byParser("forwarded", "cert-unparseable"), name);
     }
     res = await snippet.fetch(post("/ct/v1/add-chain", { chain: [b64(makeCert({ extensions: [ext([0x2b, 0x87, 0xff, 0xff, 0xff, 0x7f], false, NULL)] })), ISSUER] }));
     assert.equal(outcome(res), "forwarded", "2^31 - 1");
-    // Sunlight also recognises a padded OID in a Precertificate Signing Certificate's
-    // extended key usage. (TesseraCT rejects one, but the snippet doesn't parse its contents.)
+    // Nor is a padded OID in an extended key usage extension the Precertificate Signing
+    // Certificate purpose.
     const paddedCT = [0x2b, 0x06, 0x01, 0x04, 0x01, 0x80, 0xd6, 0x79, 0x02, 0x04, 0x04];
     const psc = b64(makeCA([ext(OID_EKU, false, seq(tlv(0x06, paddedCT)))]));
     res = await snippet.fetch(post("/ct/v1/add-pre-chain", { chain: [PRECERT, psc] }));
-    assert.equal(outcome(res), expected({ tesseract: "forwarded", sunlight: "psc-not-supported", trillian: "forwarded", common: "forwarded" }));
+    assert.equal(outcome(res), "forwarded");
   });
 
   test("signature algorithms inside and after the TBSCertificate must be identical", async () => {
     const ecdsaSHA384 = seq(tlv(0x06, [0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x03]));
     const withNullParameters = seq(tlv(0x06, [0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02]), Buffer.from(NULL));
     for (const [name, outerAlgorithm] of [["different algorithm", ecdsaSHA384], ["same algorithm with parameters", withNullParameters], ["not a SEQUENCE", Buffer.from(NULL)]]) {
-      for (const [path, chain] of [["/ct/v1/add-chain", [b64(makeCert({ outerAlgorithm })), ISSUER]], ["/ct/v1/add-pre-chain", [b64(makeCert({ extensions: [POISON_EXT], outerAlgorithm })), ISSUER]], ["/ct/v1/add-chain", [CERT, ISSUER, b64(makeCert({ subject: Buffer.from("Test CA"), outerAlgorithm }))]]]) {
+      for (const [path, chain] of [["/ct/v1/add-chain", [b64(makeCert({ outerAlgorithm })), ISSUER]], ["/ct/v1/add-pre-chain", [b64(makeCert({ extensions: [POISON_EXT], outerAlgorithm })), ISSUER]], ["/ct/v1/add-chain", [CERT, b64(makeCert({ subject: Buffer.from("Test CA"), outerAlgorithm })), ISSUER]]]) {
         const res = await snippet.fetch(post(path, { chain }));
         assert.equal(outcome(res), "cert-unparseable", `${name} on ${path}`);
       }
+      // Except in the last certificate of a chain, for Sunlight and TesseraCT, which don't
+      // read that part of a root.
+      const res = await snippet.fetch(post("/ct/v1/add-chain", { chain: [CERT, ISSUER, b64(makeCert({ subject: Buffer.from("Test CA"), outerAlgorithm }))] }));
+      assert.equal(outcome(res), byParser("forwarded", "cert-unparseable"), name);
     }
-    assert.equal(forwarded, null);
   });
 
-  test("Sunlight rejects key and signature algorithms other than RSA and ECDSA", async () => {
-    const sunlightOnly = (reason) => expected({ tesseract: "forwarded", sunlight: reason, trillian: "forwarded", common: "forwarded" });
+  test("Sunlight and TesseraCT only check the last certificate of a chain as loosely as a root", async () => {
+    const md5WithRSA = seq(tlv(0x06, [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x04]), Buffer.from(NULL));
+    const ca = (options) => b64(makeCert({ subject: Buffer.from("Test CA"), ...options }));
+    const cases = [
+      // Unlike any other certificate, a root may be signed with MD2, MD5 or SHA-224 with RSA ...
+      ["MD5 with RSA", ca({ algorithm: md5WithRSA }), "forwarded", "forwarded"],
+      // ... have extensions in a v1 certificate, and anything after them ...
+      ["extensions in a v1 certificate", ca({ version: null, extensions: [ext([0x2a, 0x03], false, NULL)] }), "forwarded", "forwarded"],
+      ["data after [3]", ca({ extensions: [ext([0x2a, 0x03], false, NULL)], afterExtensions: NULL }), "forwarded", "forwarded"],
+      // ... and needn't follow DER in its version, or in the critical flags of its extensions.
+      ["[0] containing a NULL", ca({ versionField: tlv(0xa0, NULL) }), "forwarded", "cert-unparseable"],
+      ["critical flag of 0x01", ca({ extensions: [seq(tlv(0x06, [0x2a, 0x03]), tlv(0x01, [0x01]), tlv(0x04, NULL))] }), "forwarded", "cert-unparseable"],
+      // But its fields up to its public key, and its extensions, must still be TLVs.
+      ["malformed [3]", ca({ extensionsField: Buffer.from([0xa3, 0x7f]) }), "cert-unparseable", "cert-unparseable"],
+    ];
+    for (const [name, last, chainOutcome, ctgoOutcome] of cases) {
+      let res = await snippet.fetch(post("/ct/v1/add-chain", { chain: [CERT, last] }));
+      assert.equal(outcome(res), byParser(chainOutcome, ctgoOutcome), name);
+      // Elsewhere in the chain, it's checked like any other certificate.
+      res = await snippet.fetch(post("/ct/v1/add-chain", { chain: [CERT, last, ISSUER] }));
+      assert.equal(outcome(res), byParser(name === "MD5 with RSA" ? "algorithm-unsupported" : "cert-unparseable", ctgoOutcome), `${name}, not last`);
+    }
+    // A chain of one certificate has no root in it.
+    const res = await snippet.fetch(post("/ct/v1/add-chain", { chain: [b64(makeCert({ algorithm: md5WithRSA }))] }));
+    assert.equal(outcome(res), byParser("algorithm-unsupported", "forwarded"));
+  });
+
+  test("Sunlight and TesseraCT reject key and signature algorithms other than RSA and ECDSA", async () => {
+    const chainOnly = (reason) => byParser(reason, "forwarded");
     const rsa = (n) => seq(tlv(0x06, [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, n]), Buffer.from(NULL));
     const issuer = (options) => b64(makeCert({ subject: Buffer.from("Test CA"), ...options }));
+    const KEY = "has a public key algorithm other than RSA or ECDSA";
+    const SIGNATURE = "has a signature algorithm other than RSA or ECDSA";
     const cases = [
-      ["Ed25519 key", [b64(makeCert({ publicKey: ED25519_KEY })), ISSUER], sunlightOnly("algorithm-unsupported"), "chain[0] has a public key algorithm other than RSA or ECDSA"],
-      ["Ed25519 signature on the issuer", [CERT, issuer({ algorithm: ED25519 })], sunlightOnly("algorithm-unsupported"), "chain[1] has a signature algorithm other than RSA or ECDSA"],
-      // certificate-transparency-go's x509 reads an empty OID laxly, as no algorithm.
-      ["empty key algorithm OID", [b64(makeCert({ publicKey: seq(seq(tlv(0x06, [])), tlv(0x03, [0, 1])) })), ISSUER], sunlightOnly("algorithm-unsupported"), "chain[0] has a public key algorithm other than RSA or ECDSA"],
+      ["Ed25519 key", [b64(makeCert({ publicKey: ED25519_KEY })), ISSUER], chainOnly("algorithm-unsupported"), `chain[0] ${KEY}`],
+      ["Ed25519 signature on the issuer", [CERT, issuer({ algorithm: ED25519 })], chainOnly("algorithm-unsupported"), `chain[1] ${SIGNATURE}`],
+      ["empty key algorithm OID", [b64(makeCert({ publicKey: seq(seq(tlv(0x06, [])), tlv(0x03, [0, 1])) })), ISSUER], chainOnly("algorithm-unsupported"), `chain[0] ${KEY}`],
+      // The OIDs are compared byte for byte, so a padded one isn't RSA or ECDSA ...
+      ["padded id-ecPublicKey", [b64(makeCert({ publicKey: p256Key([0x2a, 0x86, 0x48, 0x80, 0xce, 0x3d, 0x02, 0x01]) })), ISSUER], chainOnly("algorithm-unsupported"), `chain[0] ${KEY}`],
+      // ... and an algorithm that isn't an OID is rejected.
+      ["key algorithm that isn't an OID", [b64(makeCert({ publicKey: seq(seq(Buffer.from(NULL)), tlv(0x03, [0, 1])) })), ISSUER], chainOnly("algorithm-unsupported"), `chain[0] ${KEY}`],
+      ["MD5 with RSA on the leaf", [b64(makeCert({ algorithm: rsa(4) })), ISSUER], chainOnly("algorithm-unsupported"), `chain[0] ${SIGNATURE}`],
+      ["SHA-224 with RSA on an intermediate", [CERT, issuer({ algorithm: rsa(14) }), ISSUER], chainOnly("algorithm-unsupported"), `chain[1] ${SIGNATURE}`],
+      ["SHA-224 with RSA on the last certificate", [CERT, issuer({ algorithm: rsa(14) })], "forwarded"],
       ["RSA key and signature", [b64(makeCert({ publicKey: seq(rsa(1), tlv(0x03, [0, 1])), algorithm: rsa(11) })), ISSUER], "forwarded"],
-      // RSASSA-PSS is only RSA with parameters that it supports, which aren't checked.
+      // RSASSA-PSS is only accepted with parameters that crypto/x509 accepts, which aren't checked.
       ["RSASSA-PSS with unsupported parameters", [b64(makeCert({ algorithm: rsa(10) })), ISSUER], "forwarded"],
       ["SHA-1 with RSA (ISO OID)", [b64(makeCert({ algorithm: seq(tlv(0x06, [0x2b, 0x0e, 0x03, 0x02, 0x1d])) })), ISSUER], "forwarded"],
-      // It decodes a padded OID as if it were minimally encoded.
-      ["padded id-ecPublicKey", [b64(makeCert({ publicKey: p256Key([0x2a, 0x86, 0x48, 0x80, 0xce, 0x3d, 0x02, 0x01]) })), ISSUER], "forwarded"],
-      // An algorithm that isn't clearly an OID is left to the origin.
-      ["key algorithm that isn't an OID", [b64(makeCert({ publicKey: seq(seq(Buffer.from(NULL)), tlv(0x03, [0, 1])) })), ISSUER], "forwarded"],
     ];
     for (const [name, chain, want, detail] of cases) {
       const res = await snippet.fetch(post("/ct/v1/add-chain", { chain }));
@@ -713,25 +760,25 @@ describe("X.509 certificate parsing", () => {
   });
 
   test("explicitly tagged fields are parsed as the origin's X.509 parser parses them", async () => {
-    // certificate-transparency-go's encoding/asn1 (Sunlight, Trillian) ignores the length
-    // of the [0] and [3] wrappers, reading the element after the header instead.
-    const want = (tesseract, ctgo) => expected({ tesseract, sunlight: ctgo, trillian: ctgo, common: tesseract === "forwarded" || ctgo === "forwarded" ? "forwarded" : tesseract });
+    // certificate-transparency-go's encoding/asn1 (Trillian) ignores the length of the [0]
+    // and [3] wrappers, reading the element after the header instead.
     const cases = [
-      ["[0] longer than its INTEGER", "add-chain", makeCert({ versionField: [0xa0, 0x7f, 0x02, 0x01, 0x02] }), want("cert-unparseable", "forwarded")],
-      ["[3] longer than its SEQUENCE", "add-pre-chain", makeCert({ extensionsField: Buffer.concat([Buffer.from([0xa3, 0x7f]), seq(POISON_EXT)]) }), want("cert-unparseable", "forwarded")],
-      ["[3] shorter than its SEQUENCE", "add-pre-chain", makeCert({ extensionsField: Buffer.concat([Buffer.from([0xa3, 0x01]), seq(POISON_EXT)]) }), want("cert-unparseable", "forwarded")],
+      ["[0] longer than its INTEGER", "add-chain", makeCert({ versionField: [0xa0, 0x7f, 0x02, 0x01, 0x02] }), "forwarded"],
+      ["[3] longer than its SEQUENCE", "add-pre-chain", makeCert({ extensionsField: Buffer.concat([Buffer.from([0xa3, 0x7f]), seq(POISON_EXT)]) }), "forwarded"],
+      ["[3] shorter than its SEQUENCE", "add-pre-chain", makeCert({ extensionsField: Buffer.concat([Buffer.from([0xa3, 0x01]), seq(POISON_EXT)]) }), "forwarded"],
       // ... and treats [3] as absent if that element isn't a SEQUENCE.
-      ["[3] containing a NULL", "add-chain", makeCert({ extensionsField: tlv(0xa3, NULL) }), want("cert-unparseable", "forwarded")],
+      ["[3] containing a NULL", "add-chain", makeCert({ extensionsField: tlv(0xa3, NULL) }), "forwarded"],
       // It parses the header of whatever follows the public key, and rejects the
       // certificate if it is malformed, or (for the explicitly tagged [3]) if nothing
-      // follows it, but Go's crypto/x509 (TesseraCT) only checks its first byte.
-      ["malformed header after the public key", "add-chain", makeCert({ afterExtensions: [0x04, 0x85] }), want("forwarded", "cert-unparseable")],
-      ["empty element at the end of the TBSCertificate", "add-chain", makeCert({ afterExtensions: NULL }), want("forwarded", "cert-unparseable")],
-      ["empty [3]", "add-chain", makeCert({ extensionsField: [0xa3, 0x00, ...NULL] }), want("cert-unparseable", "cert-unparseable")],
+      // follows it.
+      ["malformed header after the public key", "add-chain", makeCert({ afterExtensions: [0x04, 0x85] }), "cert-unparseable"],
+      ["empty element at the end of the TBSCertificate", "add-chain", makeCert({ afterExtensions: NULL }), "cert-unparseable"],
+      ["empty [3]", "add-chain", makeCert({ extensionsField: [0xa3, 0x00, ...NULL] }), "cert-unparseable"],
     ];
-    for (const [name, endpoint, cert, outcomeWanted] of cases) {
+    // Sunlight's chain verifier rejects them all.
+    for (const [name, endpoint, cert, ctgoOutcome] of cases) {
       const res = await snippet.fetch(post(`/ct/v1/${endpoint}`, { chain: [b64(cert), ISSUER] }));
-      assert.equal(outcome(res), outcomeWanted, name);
+      assert.equal(outcome(res), byParser("cert-unparseable", ctgoOutcome), name);
     }
   });
 
@@ -824,14 +871,14 @@ describe("Certificate and chain validation", () => {
     assert.equal(forwarded.body, body);
   });
 
-  test("precertificate signing certificate as the issuer is only rejected by Sunlight, on add-pre-chain", async () => {
+  test("precertificate signing certificate as the issuer is only rejected by Sunlight and TesseraCT, on add-pre-chain", async () => {
     const eku = (...oids) => ext(OID_EKU, false, seq(...oids.map((o) => tlv(0x06, o))));
     const serverAuth = [0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x01];
     const psc = b64(makeCA([eku(serverAuth, ctOid(4))]));
     assert.equal(outcome(await snippet.fetch(post("/ct/v1/add-chain", { chain: [CERT, psc] }))), "forwarded");
     const res = await snippet.fetch(post("/ct/v1/add-pre-chain", { chain: [PRECERT, psc] }));
-    assert.equal(outcome(res), expected({ tesseract: "forwarded", sunlight: "psc-not-supported", trillian: "forwarded", common: "forwarded" }));
-    // Only an extended key usage extension that Sunlight can parse counts.
+    assert.equal(outcome(res), byParser("psc-not-supported", "forwarded"));
+    // Only an extended key usage extension that the chain verifier can parse counts.
     const unparseableEku = b64(makeCA([ext(OID_EKU, false, seq(tlv(0x06, ctOid(4)), Buffer.from([0x05, 0x00])))]));
     assert.equal(outcome(await snippet.fetch(post("/ct/v1/add-pre-chain", { chain: [PRECERT, unparseableEku] }))), "forwarded");
   });
@@ -854,38 +901,20 @@ describe("Certificate and chain validation", () => {
     assert.equal(forwarded, null);
   });
 
-  test("path repetition follows each origin, including TesseraCT's SAN-presence edge case", async () => {
-    const san = (name) => ext([0x55, 0x1d, 0x11], false, seq(tlv(0x82, Buffer.from(name))));
-    const withSan = b64(makeCA([san("one.example")]));
-    const withSanOtherKey = b64(makeCert({ subject: Buffer.from("Test CA"), publicKey: p256Key(), extensions: [san("one.example")] }));
-    const withSameSan = b64(makeCert({ subject: Buffer.from("Test CA"), issuer: "Root", extensions: [san("one.example")] }));
-    const withOtherSan = b64(makeCert({ subject: Buffer.from("Test CA"), issuer: "Root", extensions: [san("two.example")] }));
+  test("a certificate that appears twice in the chain is rejected", async () => {
     const crossSigned = b64(makeCert({ subject: Buffer.from("Test CA"), issuer: "Root" }));
-    const otherKey = b64(makeCert({ subject: Buffer.from("Test CA"), issuer: "Root", publicKey: ED25519_KEY }));
-    const tesseractOnly = { tesseract: "chain-repeated", sunlight: "forwarded", trillian: "forwarded", common: "forwarded" };
-    const all = { tesseract: "chain-repeated", sunlight: "chain-repeated", trillian: "chain-repeated", common: "chain-repeated" };
-    const forwardedEverywhere = { tesseract: "forwarded", sunlight: "forwarded", trillian: "forwarded", common: "forwarded" };
-    const cases = [
-      [[CERT, ISSUER, ISSUER], all],
-      [[CERT, ISSUER, withSan, ISSUER], all],
-      [[CERT, ISSUER, crossSigned], tesseractOnly],
-      [[CERT, withSan, withSameSan], tesseractOnly],
-      [[CERT, withSan, withOtherSan], forwardedEverywhere],
-      [[CERT, withSan, ISSUER, crossSigned], forwardedEverywhere],
-      [[CERT, withSanOtherKey, ISSUER, crossSigned], forwardedEverywhere],
-      [[CERT, ISSUER, withSan, withSameSan], forwardedEverywhere],
-      [[CERT, withSan, ISSUER, ISSUER, crossSigned], { tesseract: "forwarded", sunlight: "chain-repeated", trillian: "chain-repeated", common: "forwarded" }],
-      [[CERT, ISSUER, otherKey], { ...forwardedEverywhere, sunlight: "algorithm-unsupported" }],
-    ];
-    for (const [chain, want] of cases) {
-      assert.equal(outcome(await snippet.fetch(post("/ct/v1/add-chain", { chain }))), expected(want));
+    const otherSelfIssued = b64(makeCert({ subject: Buffer.from("Test CA"), extensions: [ext([0x2a, 0x03], false, NULL)] }));
+    for (const chain of [[CERT, ISSUER, ISSUER], [CERT, ISSUER, otherSelfIssued, ISSUER]]) {
+      assert.equal(outcome(await snippet.fetch(post("/ct/v1/add-chain", { chain }))), "cert-duplicated");
     }
+    // Distinct certificates with the same subject and key are not a repetition.
+    assert.equal(outcome(await snippet.fetch(post("/ct/v1/add-chain", { chain: [CERT, ISSUER, crossSigned] }))), "forwarded");
     const res = await snippet.fetch(post("/ct/v1/add-chain", { chain: [CERT, ISSUER, ISSUER] }));
     assert.deepEqual(await res.json(), {
-      type: "https://github.com/sectigo/CF_CTreq#chain-repeated",
-      title: "chain contains a repeated path identity",
+      type: "https://github.com/sectigo/CF_CTreq#cert-duplicated",
+      title: "chain contains a certificate more than once",
       status: 400,
-      detail: "chain[2] has the same path identity as chain[1]",
+      detail: "chain[2] is the same certificate as chain[1]",
     });
   });
 });
@@ -1097,36 +1126,6 @@ describe("Accepted roots", () => {
 });
 
 describe("Origin environments and rejection responses", () => {
-  test("path identity is selected independently of the parser, including shared parsed chains", async () => {
-    const policy = (source, origin, value) => {
-      const field = new RegExp(`(${origin}: \\{ x509: "[^"]+", pathIdentity: )"[^"]+"`);
-      assert.match(source, field);
-      return source.replace(field, `$1${JSON.stringify(value)}`);
-    };
-    const load = (source, environment) => loadSource(source.replace(CONFIG_ENVIRONMENT, `$1${JSON.stringify(environment)}`));
-    const san = (name) => ext([0x55, 0x1d, 0x11], false, seq(tlv(0x82, Buffer.from(name))));
-    const withSan = b64(makeCA([san("one.example")]));
-    const issuer = (name) => b64(makeCert({ subject: Buffer.from("Test CA"), issuer: "Root", extensions: [san(name)] }));
-    const same = { chain: [CERT, withSan, issuer("one.example")] };
-    const different = { chain: [CERT, withSan, issuer("two.example")] };
-    const submit = async (s, body) => outcome(await s.fetch(post("/ct/v1/add-chain", body)));
-
-    const trillianIdentity = policy(SOURCE, "trillian", "subject-key-san");
-    const trillian = await load(trillianIdentity, "trillian");
-    assert.equal(await submit(trillian, same), "chain-repeated");
-    assert.equal(await submit(trillian, different), "forwarded");
-    assert.equal(await submit(await load(trillianIdentity, "common"), same), "forwarded");
-    const both = policy(trillianIdentity, "sunlight", "subject-key-san");
-    const common = await load(both, "common");
-    assert.equal(await submit(common, same), "chain-repeated");
-    assert.equal(await submit(common, different), "forwarded");
-
-    const certificateIdentity = await load(policy(SOURCE, "tesseract", "certificate"), "tesseract");
-    assert.equal(await submit(certificateIdentity, same), "forwarded");
-    assert.equal(await submit(certificateIdentity, { chain: [CERT, ISSUER, ISSUER] }), "chain-repeated");
-    await assert.rejects(load(policy(SOURCE, "sunlight", "unknown"), "sunlight"), /ORIGINS\.sunlight\.pathIdentity must be "certificate" or "subject-key-san"/);
-  });
-
   test("environments differ only as documented", async () => {
     const snippets = Object.fromEntries(await Promise.all(["tesseract", "sunlight", "trillian", "common"].map(async (e) => [e, await loadSnippet(e)])));
     const outcomes = async (makeRequest) =>
@@ -1135,16 +1134,17 @@ describe("Origin environments and rejection responses", () => {
     const psc = b64(makeCA([ext(OID_EKU, false, seq(tlv(0x06, ctOid(4))))]));
     const cases = [
       [() => new Request("https://log.example.com/ct/v1/add-chain", { method: "OPTIONS" }), { tesseract: "method-not-allowed", sunlight: "forwarded", trillian: "method-not-allowed", common: "forwarded" }],
-      [() => post("/ct/v1/add-chain", { chain: [b64(makeCert({ version: [3] }))] }), { tesseract: "cert-unparseable", sunlight: "forwarded", trillian: "forwarded", common: "forwarded" }],
-      [() => post("/ct/v1/add-pre-chain", { chain: [b64(makeCert({ extensions: [POISON_EXT, POISON_EXT] }))] }), { tesseract: "cert-unparseable", sunlight: "forwarded", trillian: "forwarded", common: "forwarded" }],
-      [() => post("/ct/v1/add-chain", { chain: [v1Poisoned] }), { tesseract: "forwarded", sunlight: "precert-on-add-chain", trillian: "precert-on-add-chain", common: "forwarded" }],
-      [() => post("/ct/v1/add-pre-chain", { chain: [v1Poisoned] }), { tesseract: "cert-on-add-pre-chain", sunlight: "forwarded", trillian: "forwarded", common: "forwarded" }],
-      [() => post("/ct/v1/add-pre-chain", { chain: [PRECERT, psc] }), { tesseract: "forwarded", sunlight: "psc-not-supported", trillian: "forwarded", common: "forwarded" }],
-      [() => post("/ct/v1/add-chain", { chain: [CERT, b64(makeCert({ subject: Buffer.from("Test CA"), publicKey: ED25519_KEY }))] }), { tesseract: "forwarded", sunlight: "algorithm-unsupported", trillian: "forwarded", common: "forwarded" }],
+      [() => post("/ct/v1/add-chain", { chain: [b64(makeCert({ version: [3] }))] }), { tesseract: "cert-unparseable", sunlight: "cert-unparseable", trillian: "forwarded", common: "forwarded" }],
+      [() => post("/ct/v1/add-pre-chain", { chain: [b64(makeCert({ extensions: [POISON_EXT, POISON_EXT] }))] }), { tesseract: "cert-unparseable", sunlight: "cert-unparseable", trillian: "forwarded", common: "forwarded" }],
+      [() => post("/ct/v1/add-chain", { chain: [v1Poisoned] }), { tesseract: "cert-unparseable", sunlight: "cert-unparseable", trillian: "precert-on-add-chain", common: "cert-unparseable" }],
+      [() => post("/ct/v1/add-pre-chain", { chain: [v1Poisoned] }), { tesseract: "cert-unparseable", sunlight: "cert-unparseable", trillian: "forwarded", common: "forwarded" }],
+      [() => post("/ct/v1/add-chain", { chain: [b64(makeCert({ extensions: [ext([0x2b, 0x86], false, NULL)] }))] }), { tesseract: "forwarded", sunlight: "forwarded", trillian: "cert-unparseable", common: "forwarded" }],
+      [() => post("/ct/v1/add-pre-chain", { chain: [PRECERT, psc] }), { tesseract: "psc-not-supported", sunlight: "psc-not-supported", trillian: "forwarded", common: "forwarded" }],
+      [() => post("/ct/v1/add-chain", { chain: [CERT, b64(makeCert({ subject: Buffer.from("Test CA"), publicKey: ED25519_KEY }))] }), { tesseract: "algorithm-unsupported", sunlight: "algorithm-unsupported", trillian: "forwarded", common: "forwarded" }],
       // Rejected the same way by all the origins.
       [() => post("/ct/v1/add-chain", { chain: [PRECERT] }), { tesseract: "precert-on-add-chain", sunlight: "precert-on-add-chain", trillian: "precert-on-add-chain", common: "precert-on-add-chain" }],
       // Rejected by all the origins, but for different reasons: common reports TesseraCT's.
-      [() => post("/ct/v1/add-pre-chain", { chain: [b64(makeCert({ extensions: [ext(ctOid(3), false, [0x05, 0x00]), POISON_EXT] }))] }), { tesseract: "cert-unparseable", sunlight: "poison-invalid", trillian: "poison-invalid", common: "cert-unparseable" }],
+      [() => post("/ct/v1/add-pre-chain", { chain: [b64(makeCert({ extensions: [ext(ctOid(3), false, [0x05, 0x00]), POISON_EXT] }))] }), { tesseract: "cert-unparseable", sunlight: "cert-unparseable", trillian: "poison-invalid", common: "cert-unparseable" }],
     ];
     for (const [makeRequest, want] of cases) {
       const req = makeRequest();
@@ -1155,7 +1155,8 @@ describe("Origin environments and rejection responses", () => {
 
   test("CONFIG.logEnvironments selects the environment by hostname and path", async () => {
     const load = (logEnvironments) => logEnvironmentsSnippet(logEnvironments);
-    // OPTIONS is only answered by Sunlight, and an unknown version only rejected by TesseraCT.
+    // OPTIONS is only answered by Sunlight, and an unknown version only rejected by Sunlight
+    // and TesseraCT.
     const v4 = b64(makeCert({ version: [3] }));
     const behaviour = async (s, base) => {
       const options = await s.fetch(new Request(`${base}ct/v1/add-chain`, { method: "OPTIONS" }));
@@ -1165,7 +1166,7 @@ describe("Origin environments and rejection responses", () => {
     const BEHAVIOUR = {
       trillian: ["method-not-allowed", "forwarded"],
       tesseract: ["method-not-allowed", "cert-unparseable"],
-      sunlight: ["forwarded", "forwarded"],
+      sunlight: ["forwarded", "cert-unparseable"],
       common: ["forwarded", "forwarded"],
     };
     const check = async (s, cases) => {
@@ -1222,7 +1223,7 @@ describe("Origin environments and rejection responses", () => {
       "precert-on-add-chain": post(ADD, { chain: [PRECERT] }),
       "cert-on-add-pre-chain": post(PRE, { chain: [CERT] }),
       "issuer-mismatch": post(ADD, { chain: [CERT, otherCA] }),
-      "chain-repeated": post(ADD, { chain: [CERT, ISSUER, ISSUER] }),
+      "cert-duplicated": post(ADD, { chain: [CERT, ISSUER, ISSUER] }),
       "root-not-accepted": post(ADD, { chain: [b64(makeCert({ issuer: "Unknown CA" }))] }),
       "key-blocked": post(ADD, { chain: [b64(makeCert({ issuer: "Blocked CA" })), ca("Blocked CA", "Test CA")] }),
     };
