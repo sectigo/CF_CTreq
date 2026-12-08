@@ -31,8 +31,8 @@
 //   certificates (or the subject name of the last) must have the same hash as a root's.
 // - For such a log, the chain mustn't need a certificate with one of the keys that the
 //   origins block (see BLOCKED_KEY_NAMES) to lead to an accepted root.
-// - Sunlight and TesseraCT only: each certificate's public key and signature algorithms
-//   must be RSA or ECDSA, as the OIDs that identify them show.
+// - Each certificate's public key and signature algorithms must be RSA or ECDSA, as the
+//   OIDs that identify them show.
 // CONFIG.environment selects whose criteria apply: "sunlight", "tesseract", or
 // "trillian" rejects what that origin would reject, and "common" only rejects what
 // all of them would reject. CONFIG.logEnvironments can select a different one (and a
@@ -133,14 +133,15 @@ const CONFIG = {
 // - allowsOptions: it answers CORS preflight (OPTIONS) requests itself;
 // - rejectsPrecertSigningCerts: it doesn't support Precertificate Signing Certificates;
 // - requiresRsaOrEcdsa: it rejects a chain with a certificate whose public key or signature
-//   algorithm isn't RSA or ECDSA (as Chrome's CT Log Policy requires from 15 December 2026);
+//   algorithm isn't RSA or ECDSA (as Chrome's CT Log Policy requires from 15 December 2026;
+//   Trillian since certificate-transparency-go 3c4de12c);
 // - allowsAnyOrigin: its responses have "Access-Control-Allow-Origin: *";
 // - maxBodyBytes: its (default) maximum request body size: fixed in Sunlight, and set
 //   by --max_cert_chain_bytes in TesseraCT and --max_cert_chain_size in Trillian.
 const ORIGINS = {
   sunlight: { x509: "chain", allowsOptions: true, rejectsPrecertSigningCerts: true, requiresRsaOrEcdsa: true, allowsAnyOrigin: true, maxBodyBytes: 128 * 1024 },
   tesseract: { x509: "chain", allowsOptions: false, rejectsPrecertSigningCerts: true, requiresRsaOrEcdsa: true, allowsAnyOrigin: false, maxBodyBytes: 512 * 1024 },
-  trillian: { x509: "ctgo", allowsOptions: false, rejectsPrecertSigningCerts: false, requiresRsaOrEcdsa: false, allowsAnyOrigin: false, maxBodyBytes: 512000 },
+  trillian: { x509: "ctgo", allowsOptions: false, rejectsPrecertSigningCerts: false, requiresRsaOrEcdsa: true, allowsAnyOrigin: false, maxBodyBytes: 512000 },
 };
 // The origins that must all reject a request for it to be rejected, for each
 // environment.
@@ -228,11 +229,11 @@ const CHAIN_UNIQUE_EXTENSIONS = new Set([
   OID_CT_POISON,
 ]);
 const NULL_VALUE = "\x05\x00";
-// The public key and signature algorithms that the chain verifier (Sunlight, TesseraCT)
-// accepts, identified by the exact bytes of their OIDs. It only accepts RSASSA-PSS with the
-// parameters that crypto/x509 accepts, which the snippet doesn't check, so it never rejects
-// that. It accepts a root signed with MD2, MD5 or SHA-224 with RSA, as it doesn't verify
-// a root's signature.
+// The public key and signature algorithms that are RSA or ECDSA, as keys from oidKey(). Both
+// parsers only accept RSASSA-PSS with the parameters that they support, which the snippet
+// doesn't check, so it never rejects that. Sunlight's chain verifier also accepts a root
+// signed with MD2, MD5 or SHA-224 with RSA (as it doesn't verify a root's signature), and
+// certificate-transparency-go any certificate signed with MD2 or MD5 with RSA.
 const RSA_OR_ECDSA_KEYS = new Set([
   "\x2a\x86\x48\x86\xf7\x0d\x01\x01\x01", // 1.2.840.113549.1.1.1 rsaEncryption
   "\x2a\x86\x48\xce\x3d\x02\x01", // 1.2.840.10045.2.1 id-ecPublicKey
@@ -249,11 +250,15 @@ const RSA_OR_ECDSA_SIGNATURES = new Set([
   "\x2a\x86\x48\xce\x3d\x04\x03\x03", // 1.2.840.10045.4.3.3 ecdsa-with-SHA384
   "\x2a\x86\x48\xce\x3d\x04\x03\x04", // 1.2.840.10045.4.3.4 ecdsa-with-SHA512
 ]);
-const ROOT_ONLY_SIGNATURES = new Set([
+const MD2_MD5_WITH_RSA = [
   "\x2a\x86\x48\x86\xf7\x0d\x01\x01\x02", // 1.2.840.113549.1.1.2 md2WithRSAEncryption
   "\x2a\x86\x48\x86\xf7\x0d\x01\x01\x04", // 1.2.840.113549.1.1.4 md5WithRSAEncryption
+];
+const ROOT_ONLY_SIGNATURES = new Set([
+  ...MD2_MD5_WITH_RSA,
   "\x2a\x86\x48\x86\xf7\x0d\x01\x01\x0e", // 1.2.840.113549.1.1.14 sha224WithRSAEncryption
 ]);
+const CTGO_RSA_OR_ECDSA_SIGNATURES = new Set([...RSA_OR_ECDSA_SIGNATURES, ...MD2_MD5_WITH_RSA]);
 
 // Standard, padded base64 (RFC 4648 section 4); atob() alone is more lenient. Go's
 // decoder also skips CR and LF anywhere, so those are removed before testing this.
@@ -779,22 +784,30 @@ function rootRejection(certs, roots) {
 
 const keyRejection = (blockedAt) => (blockedAt < 0 ? null : rejection("key-blocked", "chain needs a certificate with a blocked key", 400, {}, `the issuer of chain[${blockedAt}] has a blocked key`));
 
-// The chain verifier (Sunlight, TesseraCT) rejects a chain with a certificate whose public
-// key or signature algorithm (identified by the exact bytes of its OID) isn't RSA or ECDSA,
-// or can't be read. Each certificate in the chain is checked, as the origin only accepts the
-// submitted chain (perhaps followed by a root). A root may also be signed with MD2, MD5 or
-// SHA-224 with RSA.
+// The origins reject a chain with a certificate whose public key or signature algorithm
+// isn't RSA or ECDSA, as Chrome's CT Log Policy requires. Each certificate in the chain is
+// checked, as the origins only accept the submitted chain (perhaps followed by a root).
+// - Sunlight's chain verifier (Sunlight, TesseraCT) identifies an algorithm by the exact
+//   bytes of its OID, and also rejects one that can't be read. A root may also be signed
+//   with MD2, MD5 or SHA-224 with RSA.
+// - certificate-transparency-go's x509 (Trillian) decodes the OID (see oidKey()), so e.g.
+//   a padded RSA OID is still RSA. Any certificate may be signed with MD2 or MD5 with RSA.
+//   An algorithm whose OID can't be read cleanly is left to the origin, which might read it
+//   differently. (It also limits the size of an RSA key other than the leaf's, which the
+//   snippet doesn't check.)
 function algorithmRejection(origin, certs) {
   if (!origin.requiresRsaOrEcdsa) {
     return null;
   }
+  const ctgo = origin.x509 === "ctgo";
   for (const [index, { der, signature, publicKey, mayBeRoot }] of certs.entries()) {
     const key = algorithmOid(der, derDecode(der, publicKey.offset, publicKey.end), origin);
-    if (!RSA_OR_ECDSA_KEYS.has(key)) {
+    if (!RSA_OR_ECDSA_KEYS.has(key) && !(ctgo && key === null)) {
       return entryRejection("algorithm-unsupported", "chain entry's key or signature algorithm is not RSA or ECDSA", index, "has a public key algorithm other than RSA or ECDSA");
     }
     const algorithm = algorithmOid(der, signature, origin);
-    if (!RSA_OR_ECDSA_SIGNATURES.has(algorithm) && !(mayBeRoot && ROOT_ONLY_SIGNATURES.has(algorithm))) {
+    const accepted = ctgo ? algorithm === null || CTGO_RSA_OR_ECDSA_SIGNATURES.has(algorithm) : RSA_OR_ECDSA_SIGNATURES.has(algorithm) || (mayBeRoot && ROOT_ONLY_SIGNATURES.has(algorithm));
+    if (!accepted) {
       return entryRejection("algorithm-unsupported", "chain entry's key or signature algorithm is not RSA or ECDSA", index, "has a signature algorithm other than RSA or ECDSA");
     }
   }
