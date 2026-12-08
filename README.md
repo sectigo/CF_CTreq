@@ -8,7 +8,7 @@
   - [Origin environment](#origin-environment)
   - [Rejection responses](#rejection-responses)
   - [Rejection reasons](#rejection-reasons)
-    - [`method-not-allowed`](#method-not-allowed), [`body-too-large`](#body-too-large), [`invalid-json`](#invalid-json), [`chain-missing`](#chain-missing), [`entry-not-base64`](#entry-not-base64), [`entry-too-short`](#entry-too-short), [`entry-not-der`](#entry-not-der), [`cert-unparseable`](#cert-unparseable), [`poison-invalid`](#poison-invalid), [`precert-on-add-chain`](#precert-on-add-chain), [`cert-on-add-pre-chain`](#cert-on-add-pre-chain), [`psc-not-supported`](#psc-not-supported), [`issuer-mismatch`](#issuer-mismatch), [`chain-repeated`](#chain-repeated), [`root-not-accepted`](#root-not-accepted), [`key-blocked`](#key-blocked), [`algorithm-unsupported`](#algorithm-unsupported)
+    - [`method-not-allowed`](#method-not-allowed), [`body-too-large`](#body-too-large), [`invalid-json`](#invalid-json), [`chain-missing`](#chain-missing), [`entry-not-base64`](#entry-not-base64), [`entry-too-short`](#entry-too-short), [`entry-not-der`](#entry-not-der), [`cert-unparseable`](#cert-unparseable), [`poison-invalid`](#poison-invalid), [`precert-on-add-chain`](#precert-on-add-chain), [`cert-on-add-pre-chain`](#cert-on-add-pre-chain), [`psc-not-supported`](#psc-not-supported), [`issuer-mismatch`](#issuer-mismatch), [`cert-duplicated`](#cert-duplicated), [`root-not-accepted`](#root-not-accepted), [`key-blocked`](#key-blocked), [`algorithm-unsupported`](#algorithm-unsupported)
   - [Checks that are not done](#checks-that-are-not-done)
 - [Deployment](#deployment)
   - [Accepted roots](#accepted-roots)
@@ -101,7 +101,7 @@ Every rejection response has an `X-CTreq-Reject` header containing a short reaso
 {"type":"https://github.com/sectigo/CF_CTreq#poison-invalid","title":"CT poison extension must be critical and contain NULL","status":400}
 ```
 
-When a particular chain entry is at fault (for `entry-not-base64`, `entry-too-short`, `entry-not-der`, `cert-unparseable`, `issuer-mismatch`, `chain-repeated` and `algorithm-unsupported`), the object also has a `detail` that identifies it by its index in `chain`, e.g.:
+When a particular chain entry is at fault (for `entry-not-base64`, `entry-too-short`, `entry-not-der`, `cert-unparseable`, `issuer-mismatch`, `cert-duplicated` and `algorithm-unsupported`), the object also has a `detail` that identifies it by its index in `chain`, e.g.:
 
 ```json
 {"type":"https://github.com/sectigo/CF_CTreq#cert-unparseable","title":"chain entry cannot be parsed as an X.509 certificate","status":400,"detail":"chain[1] cannot be parsed as an X.509 certificate"}
@@ -168,7 +168,7 @@ A `chain` of more than 10 entries (`CONFIG.maxChainLength`) is forwarded to the 
 
 `400 Bad Request` if a certificate in `chain` has an issuer name that is not byte-identical to the subject name of the next certificate in `chain`.  Signatures are not verified.
 
-#### chain-repeated
+#### cert-duplicated
 
 `400 Bad Request` if the same certificate (byte for byte) appears more than once in `chain`, which all the origins reject.  Distinct certificates with the same subject and key (e.g. cross-signed ones) aren't a repetition.
 

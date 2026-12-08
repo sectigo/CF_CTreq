@@ -741,7 +741,7 @@ function chainRejection(origin, certs, isPreChainAPI) {
   for (let i = 1; i < certs.length; i++) {
     const previous = certs.findIndex((cert, j) => j < i && cert.der === certs[i].der);
     if (previous >= 0) {
-      return entryRejection("chain-repeated", "chain contains a certificate more than once", i, `is the same certificate as chain[${previous}]`);
+      return entryRejection("cert-duplicated", "chain contains a certificate more than once", i, `is the same certificate as chain[${previous}]`);
     }
   }
   return null;

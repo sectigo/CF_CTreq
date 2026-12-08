@@ -905,13 +905,13 @@ describe("Certificate and chain validation", () => {
     const crossSigned = b64(makeCert({ subject: Buffer.from("Test CA"), issuer: "Root" }));
     const otherSelfIssued = b64(makeCert({ subject: Buffer.from("Test CA"), extensions: [ext([0x2a, 0x03], false, NULL)] }));
     for (const chain of [[CERT, ISSUER, ISSUER], [CERT, ISSUER, otherSelfIssued, ISSUER]]) {
-      assert.equal(outcome(await snippet.fetch(post("/ct/v1/add-chain", { chain }))), "chain-repeated");
+      assert.equal(outcome(await snippet.fetch(post("/ct/v1/add-chain", { chain }))), "cert-duplicated");
     }
     // Distinct certificates with the same subject and key are not a repetition.
     assert.equal(outcome(await snippet.fetch(post("/ct/v1/add-chain", { chain: [CERT, ISSUER, crossSigned] }))), "forwarded");
     const res = await snippet.fetch(post("/ct/v1/add-chain", { chain: [CERT, ISSUER, ISSUER] }));
     assert.deepEqual(await res.json(), {
-      type: "https://github.com/sectigo/CF_CTreq#chain-repeated",
+      type: "https://github.com/sectigo/CF_CTreq#cert-duplicated",
       title: "chain contains a certificate more than once",
       status: 400,
       detail: "chain[2] is the same certificate as chain[1]",
@@ -1223,7 +1223,7 @@ describe("Origin environments and rejection responses", () => {
       "precert-on-add-chain": post(ADD, { chain: [PRECERT] }),
       "cert-on-add-pre-chain": post(PRE, { chain: [CERT] }),
       "issuer-mismatch": post(ADD, { chain: [CERT, otherCA] }),
-      "chain-repeated": post(ADD, { chain: [CERT, ISSUER, ISSUER] }),
+      "cert-duplicated": post(ADD, { chain: [CERT, ISSUER, ISSUER] }),
       "root-not-accepted": post(ADD, { chain: [b64(makeCert({ issuer: "Unknown CA" }))] }),
       "key-blocked": post(ADD, { chain: [b64(makeCert({ issuer: "Blocked CA" })), ca("Blocked CA", "Test CA")] }),
     };
