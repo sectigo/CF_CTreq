@@ -728,23 +728,29 @@ describe("X.509 certificate parsing", () => {
     assert.equal(outcome(res), byParser("algorithm-unsupported", "forwarded"));
   });
 
-  test("Sunlight and TesseraCT reject key and signature algorithms other than RSA and ECDSA", async () => {
+  test("key and signature algorithms other than RSA and ECDSA are rejected, as each parser identifies them", async () => {
+    const all = (reason) => byParser(reason, reason);
     const chainOnly = (reason) => byParser(reason, "forwarded");
     const rsa = (n) => seq(tlv(0x06, [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, n]), Buffer.from(NULL));
     const issuer = (options) => b64(makeCert({ subject: Buffer.from("Test CA"), ...options }));
     const KEY = "has a public key algorithm other than RSA or ECDSA";
     const SIGNATURE = "has a signature algorithm other than RSA or ECDSA";
     const cases = [
-      ["Ed25519 key", [b64(makeCert({ publicKey: ED25519_KEY })), ISSUER], chainOnly("algorithm-unsupported"), `chain[0] ${KEY}`],
-      ["Ed25519 signature on the issuer", [CERT, issuer({ algorithm: ED25519 })], chainOnly("algorithm-unsupported"), `chain[1] ${SIGNATURE}`],
-      ["empty key algorithm OID", [b64(makeCert({ publicKey: seq(seq(tlv(0x06, [])), tlv(0x03, [0, 1])) })), ISSUER], chainOnly("algorithm-unsupported"), `chain[0] ${KEY}`],
-      // The OIDs are compared byte for byte, so a padded one isn't RSA or ECDSA ...
+      ["Ed25519 key", [b64(makeCert({ publicKey: ED25519_KEY })), ISSUER], all("algorithm-unsupported"), `chain[0] ${KEY}`],
+      ["Ed25519 signature on the issuer", [CERT, issuer({ algorithm: ED25519 })], all("algorithm-unsupported"), `chain[1] ${SIGNATURE}`],
+      // certificate-transparency-go's x509 reads an empty OID laxly, as no algorithm.
+      ["empty key algorithm OID", [b64(makeCert({ publicKey: seq(seq(tlv(0x06, [])), tlv(0x03, [0, 1])) })), ISSUER], all("algorithm-unsupported"), `chain[0] ${KEY}`],
+      // Sunlight's chain verifier compares OIDs byte for byte, so a padded one isn't RSA or
+      // ECDSA, but certificate-transparency-go decodes it as if it were minimally encoded ...
       ["padded id-ecPublicKey", [b64(makeCert({ publicKey: p256Key([0x2a, 0x86, 0x48, 0x80, 0xce, 0x3d, 0x02, 0x01]) })), ISSUER], chainOnly("algorithm-unsupported"), `chain[0] ${KEY}`],
-      // ... and an algorithm that isn't an OID is rejected.
+      ["padded ecdsa-with-SHA256", [b64(makeCert({ algorithm: seq(tlv(0x06, [0x2a, 0x86, 0x48, 0x80, 0xce, 0x3d, 0x04, 0x03, 0x02])) })), ISSUER], chainOnly("algorithm-unsupported"), `chain[0] ${SIGNATURE}`],
+      // ... and the verifier rejects an algorithm that isn't an OID, which is left to Trillian.
       ["key algorithm that isn't an OID", [b64(makeCert({ publicKey: seq(seq(Buffer.from(NULL)), tlv(0x03, [0, 1])) })), ISSUER], chainOnly("algorithm-unsupported"), `chain[0] ${KEY}`],
+      // certificate-transparency-go accepts MD2 and MD5 with RSA on any certificate, but not
+      // SHA-224 with RSA; the verifier accepts all three only on a possible root.
       ["MD5 with RSA on the leaf", [b64(makeCert({ algorithm: rsa(4) })), ISSUER], chainOnly("algorithm-unsupported"), `chain[0] ${SIGNATURE}`],
-      ["SHA-224 with RSA on an intermediate", [CERT, issuer({ algorithm: rsa(14) }), ISSUER], chainOnly("algorithm-unsupported"), `chain[1] ${SIGNATURE}`],
-      ["SHA-224 with RSA on the last certificate", [CERT, issuer({ algorithm: rsa(14) })], "forwarded"],
+      ["SHA-224 with RSA on an intermediate", [CERT, issuer({ algorithm: rsa(14) }), ISSUER], all("algorithm-unsupported"), `chain[1] ${SIGNATURE}`],
+      ["SHA-224 with RSA on the last certificate", [CERT, issuer({ algorithm: rsa(14) })], byParser("forwarded", "algorithm-unsupported"), `chain[1] ${SIGNATURE}`],
       ["RSA key and signature", [b64(makeCert({ publicKey: seq(rsa(1), tlv(0x03, [0, 1])), algorithm: rsa(11) })), ISSUER], "forwarded"],
       // RSASSA-PSS is only accepted with parameters that crypto/x509 accepts, which aren't checked.
       ["RSASSA-PSS with unsupported parameters", [b64(makeCert({ algorithm: rsa(10) })), ISSUER], "forwarded"],
@@ -1140,7 +1146,7 @@ describe("Origin environments and rejection responses", () => {
       [() => post("/ct/v1/add-pre-chain", { chain: [v1Poisoned] }), { tesseract: "cert-unparseable", sunlight: "cert-unparseable", trillian: "forwarded", common: "forwarded" }],
       [() => post("/ct/v1/add-chain", { chain: [b64(makeCert({ extensions: [ext([0x2b, 0x86], false, NULL)] }))] }), { tesseract: "forwarded", sunlight: "forwarded", trillian: "cert-unparseable", common: "forwarded" }],
       [() => post("/ct/v1/add-pre-chain", { chain: [PRECERT, psc] }), { tesseract: "psc-not-supported", sunlight: "psc-not-supported", trillian: "forwarded", common: "forwarded" }],
-      [() => post("/ct/v1/add-chain", { chain: [CERT, b64(makeCert({ subject: Buffer.from("Test CA"), publicKey: ED25519_KEY }))] }), { tesseract: "algorithm-unsupported", sunlight: "algorithm-unsupported", trillian: "forwarded", common: "forwarded" }],
+      [() => post("/ct/v1/add-chain", { chain: [CERT, b64(makeCert({ subject: Buffer.from("Test CA"), publicKey: ED25519_KEY }))] }), { tesseract: "algorithm-unsupported", sunlight: "algorithm-unsupported", trillian: "algorithm-unsupported", common: "algorithm-unsupported" }],
       // Rejected the same way by all the origins.
       [() => post("/ct/v1/add-chain", { chain: [PRECERT] }), { tesseract: "precert-on-add-chain", sunlight: "precert-on-add-chain", trillian: "precert-on-add-chain", common: "precert-on-add-chain" }],
       // Rejected by all the origins, but for different reasons: common reports TesseraCT's.
@@ -1227,11 +1233,11 @@ describe("Origin environments and rejection responses", () => {
       "root-not-accepted": post(ADD, { chain: [b64(makeCert({ issuer: "Unknown CA" }))] }),
       "key-blocked": post(ADD, { chain: [b64(makeCert({ issuer: "Blocked CA" })), ca("Blocked CA", "Test CA")] }),
     };
-    if (ENVIRONMENT === "sunlight") {
+    if (ENVIRONMENT === "sunlight" || ENVIRONMENT === "tesseract") {
       const psc = b64(makeCA([ext(OID_EKU, false, seq(tlv(0x06, ctOid(4))))]));
       cases["psc-not-supported"] = post(PRE, { chain: [PRECERT, psc, ISSUER] });
-      cases["algorithm-unsupported"] = post(ADD, { chain: [b64(makeCert({ publicKey: ED25519_KEY })), ISSUER] });
     }
+    cases["algorithm-unsupported"] = post(ADD, { chain: [b64(makeCert({ publicKey: ED25519_KEY })), ISSUER] });
     for (const [reason, req] of Object.entries(cases)) {
       const res = await (reason === "root-not-accepted" ? await rootsSnippet() : reason === "key-blocked" ? await rootsSnippet(undefined, { blocked: [ca("Blocked CA")] }) : snippet).fetch(req);
       assert.notEqual(res.status, 200, reason);

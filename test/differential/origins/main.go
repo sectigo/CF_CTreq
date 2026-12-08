@@ -16,6 +16,8 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"crypto/ecdsa"
+	"crypto/rsa"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -37,9 +39,9 @@ type addChainRequest struct {
 }
 
 // trillian models Trillian: ctfe.ValidateChain()'s limit on the chain's length (if any),
-// certificate-transparency-go's x509 package and ctfe.IsPrecertificate(), with issuer
-// names matching the next certificate's subject byte for byte (as its chain verification
-// requires), and no certificate appearing twice.
+// certificate-transparency-go's x509 package, its key and signature algorithm checks, and
+// ctfe.IsPrecertificate(), with issuer names matching the next certificate's subject byte
+// for byte (as its chain verification requires), and no certificate appearing twice.
 func trillian(chain [][]byte, preChain bool) bool {
 	if chainTooLong(len(chain)) {
 		return false
@@ -48,6 +50,9 @@ func trillian(chain [][]byte, preChain bool) bool {
 	for _, der := range chain {
 		c, err := x509.ParseCertificate(der)
 		if x509.IsFatal(err) {
+			return false
+		}
+		if !rsaOrECDSA(c, len(certs) > 0) {
 			return false
 		}
 		certs = append(certs, c)
@@ -69,6 +74,38 @@ func trillian(chain [][]byte, preChain bool) bool {
 		return false
 	}
 	return isPrecert == preChain
+}
+
+// rsaOrECDSA reports whether c has an RSA or ECDSA public key and signature algorithm, and
+// (if capRSA, for any certificate but the first) an RSA modulus of at most 8192 bits and
+// public exponent of at most 2^31-1, as ctfe.ValidateChain() requires of each submitted
+// certificate (its checkCertKeyAndSigAlgorithm(), since certificate-transparency-go
+// 3c4de12c, trillian/ctfe/cert_checker.go).
+func rsaOrECDSA(c *x509.Certificate, capRSA bool) bool {
+	switch c.PublicKeyAlgorithm {
+	case x509.RSA:
+		pub, ok := c.PublicKey.(*rsa.PublicKey)
+		if !ok || pub == nil || pub.N == nil || pub.N.Sign() <= 0 || pub.E <= 0 {
+			return false
+		}
+		if capRSA && (pub.N.BitLen() > 8192 || pub.E > 1<<31-1) {
+			return false
+		}
+	case x509.ECDSA:
+		if pub, ok := c.PublicKey.(*ecdsa.PublicKey); !ok || pub == nil {
+			return false
+		}
+	default:
+		return false
+	}
+	switch c.SignatureAlgorithm {
+	case x509.MD2WithRSA, x509.MD5WithRSA, x509.SHA1WithRSA,
+		x509.SHA256WithRSA, x509.SHA384WithRSA, x509.SHA512WithRSA,
+		x509.SHA256WithRSAPSS, x509.SHA384WithRSAPSS, x509.SHA512WithRSAPSS,
+		x509.ECDSAWithSHA1, x509.ECDSAWithSHA256, x509.ECDSAWithSHA384, x509.ECDSAWithSHA512:
+		return true
+	}
+	return false
 }
 
 // chainTooLong returns whether ctfe.ValidateChain() rejects a chain of n certificates for
