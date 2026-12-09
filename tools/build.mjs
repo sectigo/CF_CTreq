@@ -8,6 +8,7 @@
 // --offline reuses the lists in the current minified snippets rather than fetching them,
 // e.g. to rebuild them after changing only the code.
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { pathToFileURL } from "node:url";
 import { certificatesIn, rootHashes } from "./roots-hashes.mjs";
 
 const ACCEPTED_ROOTS = /^const ACCEPTED_ROOTS = \{\n[\s\S]*?\n\};$/m;
@@ -78,7 +79,7 @@ async function fetchRoots(url) {
   return rootHashes(certs);
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const source = readFileSync(new URL("../src/cf_ctreq.js", import.meta.url), "utf8");
   const offline = process.argv.includes("--offline");
   const fetched = new Map();

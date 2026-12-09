@@ -49,8 +49,16 @@ jobs:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           GH_TOKEN: ${{ github.token }}
         run: |
+          PR_BRANCH="minify/$BRANCH"
           git add dist/
           if git diff --cached --quiet; then
+            # The default branch is already up to date, so an open PR for it is stale (and
+            # merging it could revert the snippets).
+            if [ "$BRANCH" = "$DEFAULT_BRANCH" ]; then
+              for number in $(gh pr list --head "$PR_BRANCH" --base "$BRANCH" --state open --json number --jq '.[].number'); do
+                gh pr close "$number" --delete-branch --comment "Superseded: \`$BRANCH\` already has the regenerated snippets."
+              done
+            fi
             exit 0
           fi
           git config user.name "github-actions[bot]"
@@ -62,7 +70,6 @@ jobs:
           fi
           # The default branch requires changes to be made through a pull request.  Each run
           # replaces the PR branch's commit with one rebuilt from the current default branch.
-          PR_BRANCH="minify/$BRANCH"
           git push --force origin "HEAD:refs/heads/$PR_BRANCH"
           if [ -z "$(gh pr list --head "$PR_BRANCH" --base "$BRANCH" --state open --json number --jq '.[].number')" ]; then
             gh pr create --head "$PR_BRANCH" --base "$BRANCH" \

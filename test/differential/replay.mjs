@@ -11,6 +11,7 @@
 // CTREQ_REPLAY_ENTRIES sets the number of entries per log (default 256), and
 // CTREQ_REPLAY_LOGS limits the logs to those whose descriptions contain one of its
 // comma-separated, case-insensitive substrings (e.g. "argon,tuscolo").
+import { pathToFileURL } from "node:url";
 
 const LOG_LIST = "https://www.gstatic.com/ct/log_list/v3/log_list.json";
 const STATES = ["usable", "qualified"];
@@ -188,7 +189,7 @@ export async function recentEntries(url, count, monitoringUrl) {
   return tiled ? staticEntries(slash(tiled.monitoring_url), count) : rfc6962Entries(slash(url), count);
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const { items, failed } = await replay();
   for (const item of items) process.stdout.write(JSON.stringify(item) + "\n");
   if (failed.length) process.exitCode = 1;
