@@ -58,7 +58,7 @@ The origins differ slightly in what they reject, so `CONFIG.environment` selects
 | `environment` | Rejects |
 |---|---|
 | `common` (default) | Only what TesseraCT, Sunlight and Trillian would all reject, so it is safe in front of any of them. |
-| `tesseract` | What [TesseraCT](https://github.com/transparency-dev/tesseract) would reject (it uses Go's `encoding/json`, and Sunlight's [`chain`](https://github.com/FiloSottile/sunlight/tree/main/chain) verifier, since it replaced its `lax509` package after v0.2.0). |
+| `tesseract` | What [TesseraCT](https://github.com/transparency-dev/tesseract) would reject (it uses Go's `encoding/json`, and Sunlight's [`chain`](https://github.com/FiloSottile/sunlight/tree/main/chain) verifier, since v0.3.0, which replaced its `lax509` package). |
 | `sunlight` | What [Sunlight](https://github.com/FiloSottile/sunlight) would reject (it uses Go's `encoding/json`, and its own [`chain`](https://github.com/FiloSottile/sunlight/tree/main/chain) verifier, since v0.11.0). |
 | `trillian` | What the [Trillian](https://github.com/google/certificate-transparency-go/tree/master/trillian) CT front end (CTFE) would reject (it uses Go's `encoding/json`, and `certificate-transparency-go`'s `x509` package). |
 
@@ -93,7 +93,7 @@ All the origins parse the request body in the same way, but they differ as follo
 | Certificate (not the last of two or more) signed with MD2 or MD5 with RSA | `algorithm-unsupported` | `algorithm-unsupported` | accepted | forwarded |
 | Last certificate of two or more (which may be a root) signed with SHA-224 with RSA | accepted | accepted | `algorithm-unsupported` | forwarded |
 
-In the `common` environment, the snippet checks the request against each origin's criteria, and only rejects it if all of them would, with the TesseraCT reason.  The environments model the current versions of the origins: Sunlight v0.11.0 or later, TesseraCT after v0.2.0 (from when it uses Sunlight's `chain` verifier), and Trillian from `certificate-transparency-go`'s `master` branch (since [3c4de12c](https://github.com/google/certificate-transparency-go/commit/3c4de12c1b9273dc079c60f8dfae693063d4004e), after v1.4.0).
+In the `common` environment, the snippet checks the request against each origin's criteria, and only rejects it if all of them would, with the TesseraCT reason.  The environments model the current versions of the origins: Sunlight v0.11.0 or later, TesseraCT v0.3.0 or later (from when it uses Sunlight's `chain` verifier), and Trillian built with `certificate-transparency-go` v1.5.0 (which rejects non-RSA/ECDSA chains, and is its final release).  Deploy a snippet only once the logs in front of which it runs have been upgraded to these versions: with an earlier version, it might reject a request that the origin would accept.
 
 ### Rejection responses
 
@@ -192,7 +192,7 @@ The snippet checks names rather than keys, for performance: it already hashes ea
 
 #### algorithm-unsupported
 
-`400 Bad Request` if a certificate in `chain` has a public key algorithm other than RSA (`rsaEncryption`) or ECDSA (`id-ecPublicKey`), or a signature algorithm other than RSA (PKCS #1 v1.5 with SHA-1, SHA-256, SHA-384 or SHA-512, or RSASSA-PSS) or ECDSA (with SHA-1, SHA-256, SHA-384 or SHA-512).  All the origins reject such a chain, as Chrome's [CT Log Policy](https://groups.google.com/a/chromium.org/g/ct-policy/c/mfIHqsrqgV8/m/vXRdQ42xAwAJ) requires of logs from 15 December 2026: Sunlight's `chain` verifier (Sunlight and TesseraCT), and Trillian since `certificate-transparency-go` [3c4de12c](https://github.com/google/certificate-transparency-go/commit/3c4de12c1b9273dc079c60f8dfae693063d4004e).  Every certificate in `chain` is checked, as the origins only accept the submitted chain (perhaps followed by a root).  The parsers differ slightly, as described [above](#origin-environment):
+`400 Bad Request` if a certificate in `chain` has a public key algorithm other than RSA (`rsaEncryption`) or ECDSA (`id-ecPublicKey`), or a signature algorithm other than RSA (PKCS #1 v1.5 with SHA-1, SHA-256, SHA-384 or SHA-512, or RSASSA-PSS) or ECDSA (with SHA-1, SHA-256, SHA-384 or SHA-512).  All the origins reject such a chain, as Chrome's [CT Log Policy](https://groups.google.com/a/chromium.org/g/ct-policy/c/mfIHqsrqgV8/m/vXRdQ42xAwAJ) requires of logs from 15 December 2026: Sunlight's `chain` verifier (Sunlight and TesseraCT), and Trillian since `certificate-transparency-go` v1.5.0.  Every certificate in `chain` is checked, as the origins only accept the submitted chain (perhaps followed by a root).  The parsers differ slightly, as described [above](#origin-environment):
 
 - Sunlight's `chain` verifier identifies the algorithms by the exact bytes of their OIDs, so e.g. a non-minimally encoded OID isn't RSA or ECDSA, and nor is an algorithm whose OID can't be read.  As it doesn't verify a root's signature, the last certificate of a chain of two or more (which may be a root) may also be signed with MD2, MD5 or SHA-224 with RSA.
 - `certificate-transparency-go`'s `x509` package (Trillian) decodes the OIDs, so a non-minimally encoded RSA or ECDSA OID still counts; an OID whose arcs it can't decode is left to the origin.  Any certificate may also be signed with MD2 or MD5 with RSA, but none with SHA-224 with RSA.
