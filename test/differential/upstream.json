@@ -3,9 +3,9 @@
     {
       "repository": "transparency-dev/tesseract",
       "branch": "main",
-      "reviewed": "56c36a8d78e485e5531d946629642bb3b002e9a0",
+      "reviewed": "d1b3631dec4cedaaab680afb90b430c149ad0979",
       "files": {
-        "internal/ct/handlers.go": "bc14bfad61ca9af9f37f4e74e3c50cc1c635de04",
+        "internal/ct/handlers.go": "3c44565dc77077982b1cd6738e2365f9bf2999eb",
         "internal/ct/chain_validation.go": "a5d58eebc3962dfba3ac272555b39356f274581f",
         "internal/x509util/ct.go": "edfac0c9efcdc48b24a637c4d58c682435a9b5a6",
         "internal/types/rfc6962/rfc6962.go": "dfa58f701d578bf8587b2cfd1d8e316a1794e986",
@@ -42,7 +42,7 @@
     {
       "repository": "google/certificate-transparency-go",
       "branch": "master",
-      "reviewed": "3c4de12c1b9273dc079c60f8dfae693063d4004e",
+      "reviewed": "a528422f92d835eb430e5ca70f0a4de3357b28f2",
       "files": {
         "trillian/ctfe/handlers.go": "72d622ba3cea3e3c0f63ba2e4f65a199e3d334a4",
         "trillian/ctfe/cert_checker.go": "a633dc3963663219e942947a897dda79bdd74611",
