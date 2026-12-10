@@ -26,13 +26,13 @@
 // - Each certificate's issuer name must be byte-identical to the subject name of
 //   the next certificate in the chain. Signatures are not verified.
 // - No certificate may appear twice in the chain.
+// - Each certificate's public key and signature algorithms must be RSA or ECDSA, as the
+//   OIDs that identify them show.
 // - The chain must lead to one of the log's accepted roots, if CONFIG.logEnvironments
 //   gives the log a list of them (see ACCEPTED_ROOTS): the issuer name of one of its
 //   certificates (or the subject name of the last) must have the same hash as a root's.
 // - For such a log, the chain mustn't need a certificate with one of the keys that the
 //   origins block (see BLOCKED_KEY_NAMES) to lead to an accepted root.
-// - Each certificate's public key and signature algorithms must be RSA or ECDSA, as the
-//   OIDs that identify them show.
 // CONFIG.environment selects whose criteria apply: "sunlight", "tesseract", or
 // "trillian" rejects what that origin would reject, and "common" only rejects what
 // all of them would reject. CONFIG.logEnvironments can select a different one (and a
@@ -786,7 +786,10 @@ const keyRejection = (blockedAt) => (blockedAt < 0 ? null : rejection("key-block
 
 // The origins reject a chain with a certificate whose public key or signature algorithm
 // isn't RSA or ECDSA, as Chrome's CT Log Policy requires. Each certificate in the chain is
-// checked, as the origins only accept the submitted chain (perhaps followed by a root).
+// checked, as the origins only accept the submitted chain (perhaps followed by a root). It
+// comes before the accepted roots and blocked keys, as the origins check the algorithms
+// while parsing each certificate, before looking for a root, so the reason doesn't depend
+// on whether the snippet has the log's list of accepted roots.
 // - Sunlight's chain verifier (Sunlight, TesseraCT) identifies an algorithm by the exact
 //   bytes of its OID, and also rejects one that can't be read. A root may also be signed
 //   with MD2, MD5 or SHA-224 with RSA.
@@ -1014,7 +1017,7 @@ export default {
         for (const [i, origin] of origins.entries()) {
           if (rejections[i] === null) {
             const certs = parsed.get(origin.x509);
-            rejections[i] = rootRejection(certs, roots) ?? algorithmRejection(origin, certs);
+            rejections[i] = algorithmRejection(origin, certs) ?? rootRejection(certs, roots);
           }
         }
       }

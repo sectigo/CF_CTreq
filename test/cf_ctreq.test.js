@@ -1033,6 +1033,15 @@ describe("Accepted roots", () => {
     assert.equal(outcome(await unlisted.fetch(post("/ct/v1/add-chain", { chain: [issuedBy("B"), ca("B", "R")] }))), "forwarded");
   });
 
+  test("key and signature algorithms are checked before the accepted roots and blocked keys, as the origins check them", async () => {
+    // So a deployed snippet with the log's accepted roots gives the same reason as one without.
+    const s = await rootsSnippet(undefined, { roots: [ca("R")], blocked: [ca("B")] });
+    const ed25519By = (issuer) => b64(makeCert({ issuer, publicKey: ED25519_KEY }));
+    for (const chain of [[ed25519By("Unknown CA")], [ed25519By("B"), ca("B", "R")]]) {
+      assert.equal(outcome(await s.fetch(post("/ct/v1/add-chain", { chain }))), "algorithm-unsupported");
+    }
+  });
+
   test("tools/roots-hashes.mjs lists the same roots from a get-roots response or a PEM bundle", () => {
     const roots = [ca("A"), ca("B", "A"), ISSUER, ISSUER];
     const pem = roots.map((root) => `# A comment\n-----BEGIN CERTIFICATE-----\n${root.match(/.{1,64}/g).join("\n")}\n-----END CERTIFICATE-----\n`).join("");
