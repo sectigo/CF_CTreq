@@ -1,6 +1,6 @@
 {
   "name": "cf_ctreq",
-  "version": "1.7.0",
+  "version": "1.7.1",
   "private": true,
   "license": "GPL-3.0-only",
   "description": "Cloudflare Snippet that rejects Certificate Transparency add-chain and add-pre-chain requests at the edge when the log would reject them anyway",
