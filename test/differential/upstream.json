@@ -3,9 +3,9 @@
     {
       "repository": "transparency-dev/tesseract",
       "branch": "main",
-      "reviewed": "d1b3631dec4cedaaab680afb90b430c149ad0979",
+      "reviewed": "9b2a3adbf64228f9f696aa98f0666b0e1475377c",
       "files": {
-        "internal/ct/handlers.go": "3c44565dc77077982b1cd6738e2365f9bf2999eb",
+        "internal/ct/handlers.go": "e207f959fbcf11defc273f5a991a1caa51c09fc7",
         "internal/ct/chain_validation.go": "a5d58eebc3962dfba3ac272555b39356f274581f",
         "internal/x509util/ct.go": "edfac0c9efcdc48b24a637c4d58c682435a9b5a6",
         "internal/types/rfc6962/rfc6962.go": "dfa58f701d578bf8587b2cfd1d8e316a1794e986",
@@ -23,16 +23,16 @@
     {
       "repository": "FiloSottile/sunlight",
       "branch": "main",
-      "reviewed": "b41c0a761d53263df7df0a4c1d6b7a1be366b714",
+      "reviewed": "bcfa7bdcc7d3c3fdbb98a0fb3b6a85f7b84f9551",
       "files": {
-        "internal/ctlog/http.go": "e4b82ef67264c789b315fd4d42b42b2795183187",
+        "internal/ctlog/http.go": "1c3526f6f6b265d2087a151730f281ff2c798779",
         "go.mod": {
           "lines": "^(go|godebug) |^[a-z0-9]+=",
           "watched": [
             "go 1.27.0"
           ]
         },
-        "cmd/sunlight/sunlight.go": "4a5329c5dab7af9a69cbe2de6e9e72038345c612",
+        "cmd/sunlight/sunlight.go": "db8cc4341970210e36b3d66f86f95bd5e0de37eb",
         "chain/chain.go": "6f980894356e8d39e7188cfdc4f08db19ef61a90",
         "chain/certificate.go": "4cea46915e110c76b5ac26ff44aabf3cd2f9a314",
         "chain/signature.go": "308b2089244873d08ad0df8e5ae43b7f2010438f",
