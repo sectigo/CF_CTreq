@@ -1,6 +1,6 @@
 {
   "filippo.io/sunlight": {
-    "sunlight": "v0.11.0",
+    "sunlight": "v0.12.0",
     "tesseract": "v0.11.0"
   },
   "certificate-transparency-go": {
