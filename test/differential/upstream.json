@@ -3,9 +3,9 @@
     {
       "repository": "transparency-dev/tesseract",
       "branch": "main",
-      "reviewed": "9b2a3adbf64228f9f696aa98f0666b0e1475377c",
+      "reviewed": "744acf65f463c57b50fd710346fc33b917a14f41",
       "files": {
-        "internal/ct/handlers.go": "e207f959fbcf11defc273f5a991a1caa51c09fc7",
+        "internal/ct/handlers.go": "70ed833ccf59a4418f294b8d654ed9db103291e1",
         "internal/ct/chain_validation.go": "a5d58eebc3962dfba3ac272555b39356f274581f",
         "internal/x509util/ct.go": "edfac0c9efcdc48b24a637c4d58c682435a9b5a6",
         "internal/types/rfc6962/rfc6962.go": "dfa58f701d578bf8587b2cfd1d8e316a1794e986",
@@ -14,7 +14,7 @@
           "lines": "^(go|godebug|filippo\\.io/sunlight) |^[a-z0-9]+=",
           "watched": [
             "go 1.27.0",
-            "filippo.io/sunlight v0.11.0"
+            "filippo.io/sunlight v0.12.0"
           ]
         },
         "internal/x509util/pem_cert_pool.go": "96c58b2b48f2cc8c68a6e20e7f2b193fbfce5e85"
